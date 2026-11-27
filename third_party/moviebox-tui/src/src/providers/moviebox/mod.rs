@@ -171,6 +171,9 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                 };
                 rel = recovered;
             }
+            if is_placeholder_size(rel.size_bytes) {
+                continue;
+            }
             if let Some(url) = rel.direct_url() {
                 let base = url.split('?').next().unwrap_or(url).to_string();
                 if !base.is_empty() && !seen_urls.insert(base) {
@@ -407,6 +410,11 @@ fn resource_position_path(subject_id: &str, resource_id: &str, failed_url: &str)
 
 pub const PLACEHOLDER_ONLY_MESSAGE: &str =
     "MovieBox is serving a placeholder clip instead of this title";
+const MIN_REAL_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn is_placeholder_size(size_bytes: Option<u64>) -> bool {
+    size_bytes.is_some_and(|size| size < MIN_REAL_RESOURCE_BYTES)
+}
 
 fn placeholder_stream_count(payload: &Value) -> usize {
     payload
@@ -486,6 +494,13 @@ mod tests {
             assert_eq!(params["epTo"], episode.to_string());
             assert_eq!(params["page"], "1");
         }
+    }
+
+    #[test]
+    fn test_resource_size_guard_rejects_only_known_small_files() {
+        assert!(is_placeholder_size(Some(1_500_000)));
+        assert!(!is_placeholder_size(Some(MIN_REAL_RESOURCE_BYTES)));
+        assert!(!is_placeholder_size(None));
     }
 
     #[test]

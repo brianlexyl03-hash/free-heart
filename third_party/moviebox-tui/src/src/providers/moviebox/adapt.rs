@@ -589,9 +589,7 @@ pub fn moviebox_resource_position_json_to_release(
         let mut release = original.clone();
         release.mirrors = candidate.mirrors;
         // The original size belongs to the placeholder clip, not the recovered file.
-        if candidate.size_bytes.is_some() {
-            release.size_bytes = candidate.size_bytes;
-        }
+        release.size_bytes = candidate.size_bytes;
         for mirror in &mut release.mirrors {
             mirror.direct_file = true;
             // Direct MP4s reject the DASH referer with HTTP 429.
@@ -692,11 +690,14 @@ fn resolution_from_source_link(link: &str) -> Option<u64> {
 
 pub fn is_deprecation_notice_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    lower.contains("1c7de0bd3393702d9191801f15f88f8d")
+    let known_hash = lower.contains("1c7de0bd3393702d9191801f15f88f8d")
         || lower.contains("9a0461bc39da389663bf3dbb17091d3f")
-        || lower.contains("b164fbfb4347792950bdfbfb563d39d9")
-        || lower.contains("/notice.mp4")
-        || (lower.contains("macdn.aoneroom.com") && lower.contains("/other/"))
+        || lower.contains("b164fbfb4347792950bdfbfb563d39d9");
+    let cdn_other_path = url::Url::parse(url).is_ok_and(|parsed| {
+        parsed.host_str().is_some_and(|host| host.eq_ignore_ascii_case("macdn.aoneroom.com"))
+            && parsed.path().to_ascii_lowercase().contains("/other/")
+    });
+    known_hash || lower.contains("/notice.mp4") || cdn_other_path
 }
 
 fn to_dash_mpd(url_str: &str) -> Option<String> {
@@ -997,7 +998,7 @@ mod tests {
         assert_eq!(recovered.filename, original.filename);
         assert_eq!(recovered.quality.as_deref(), Some("1080p"));
         assert_eq!(recovered.codec, original.codec);
-        assert_eq!(recovered.size_bytes, Some(1010288591));
+        assert_eq!(recovered.size_bytes, None);
         assert_eq!(recovered.resource_id, original.resource_id);
         assert_eq!(
             recovered.direct_url(),
@@ -1463,6 +1464,16 @@ mod tests {
             "Deprecation notice MP4 must be rejected"
         );
     }
+    #[test]
+    fn test_rotated_placeholder_hash_on_moviebox_other_path_is_rejected() {
+        assert!(is_deprecation_notice_url(
+            "https://macdn.aoneroom.com/other/2026/11/27/new-rotated-hash.mp4?sig=abc"
+        ));
+        assert!(!is_deprecation_notice_url(
+            "https://example.com/other/2026/11/27/new-rotated-hash.mp4"
+        ));
+    }
+
     #[test]
     fn test_hls_signed_policy_rejected_as_dash_manifest() {
         let payload = json!({
