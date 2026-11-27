@@ -190,6 +190,10 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             return Err(empty_streams_error(placeholders, play_info_error));
         }
 
+        for release in &mut releases {
+            add_dash_representation_metadata(self, release).await;
+        }
+
         releases.sort_by(|left, right| {
             right
                 .resolution_u64()
@@ -416,6 +420,82 @@ fn is_placeholder_size(size_bytes: Option<u64>) -> bool {
     size_bytes.is_some_and(|size| size < MIN_REAL_RESOURCE_BYTES)
 }
 
+fn parse_mpd_representation_dimensions(mpd: &str) -> Vec<(u64, u64)> {
+    fn attribute(tag: &str, name: &str) -> Option<u64> {
+        let marker = format!("{name}=");
+        let start = tag.find(&marker)? + marker.len();
+        let rest = &tag[start..];
+        let quote = rest.chars().next()?;
+        if quote != '\'' && quote != '"' {
+            return None;
+        }
+        rest[1..].split(quote).next()?.parse().ok()
+    }
+
+    let mut dimensions = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative_start) = mpd[cursor..].find("<Representation") {
+        let start = cursor + relative_start;
+        let Some(relative_end) = mpd[start..].find('>') else {
+            break;
+        };
+        let tag = &mpd[start..start + relative_end + 1];
+        if let (Some(width), Some(height)) = (attribute(tag, "width"), attribute(tag, "height")) {
+            dimensions.push((width, height));
+        }
+        cursor = start + relative_end + 1;
+    }
+    dimensions.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    dimensions.dedup();
+    dimensions
+}
+
+async fn add_dash_representation_metadata(
+    client: &MovieBoxClient,
+    release: &mut crate::providers::models::Release,
+) {
+    let Some(url) = release.direct_url() else {
+        return;
+    };
+    if !url::Url::parse(url).is_ok_and(|parsed| parsed.path().ends_with(".mpd")) {
+        return;
+    }
+    let mut request = client.http_client().get(url);
+    if let Some(mirror) = release.mirrors.first() {
+        for (name, value) in &mirror.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+    }
+    let Ok(response) = request.send().await else {
+        return;
+    };
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|length| length > 2_000_000)
+    {
+        return;
+    }
+    let Ok(mpd) = response.text().await else {
+        return;
+    };
+    if mpd.len() > 2_000_000 {
+        return;
+    }
+    let dimensions = parse_mpd_representation_dimensions(&mpd);
+    if dimensions.is_empty() {
+        return;
+    }
+    let metadata = dimensions
+        .iter()
+        .map(|(width, height)| format!("{width}x{height}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(mirror) = release.mirrors.first_mut() {
+        mirror.label = format!("{} | DASH {metadata}", mirror.label);
+    }
+}
+
 fn placeholder_stream_count(payload: &Value) -> usize {
     payload
         .get("data")
@@ -501,6 +581,15 @@ mod tests {
         assert!(is_placeholder_size(Some(1_500_000)));
         assert!(!is_placeholder_size(Some(MIN_REAL_RESOURCE_BYTES)));
         assert!(!is_placeholder_size(None));
+    }
+
+    #[test]
+    fn test_parse_mpd_representation_dimensions() {
+        let manifest = r#"<MPD><Representation id="1" width="1920" height="1080"/><Representation id="2" height='720' width='1280'></Representation><Representation id="audio" bandwidth="64000"/></MPD>"#;
+        assert_eq!(
+            parse_mpd_representation_dimensions(manifest),
+            vec![(1920, 1080), (1280, 720)]
+        );
     }
 
     #[test]
