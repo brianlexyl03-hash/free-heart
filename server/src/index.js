@@ -268,7 +268,16 @@ function mediaSearchScore(item, query) {
   return exact + hits * 18 + sourceBoost + clipPenalty;
 }
 function rankMediaResults(items, query) {
-  return [...items].filter((item) => item?.isShort || !(/\b(trailer|teaser|clip|recap|review|reaction|highlights|promo)\b/i.test(String(item.title || '')) || String(item.type || '').toLowerCase() !== 'movie' || /openmovie|commons|archive/i.test(String(item.source || '')))).sort((a, b) => mediaSearchScore(b, query) - mediaSearchScore(a, query));
+  const CLIP = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo)\b/i;
+  return [...items]
+    .filter((item) => {
+      if (!item?.id) return false;
+      if (item.isShort) return true;
+      if (/openmovie|commons|archive|blender|loc|nasa/i.test(String(item.source || ''))) return true;
+      if (String(item.type || '').toLowerCase() !== 'movie') return true;
+      return !CLIP.test(String(item.title || ''));
+    })
+    .sort((a, b) => mediaSearchScore(b, query) - mediaSearchScore(a, query));
 }
 function normalizeMediaIdentity(item) {
   if (!item || typeof item !== 'object') return item;
