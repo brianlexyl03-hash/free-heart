@@ -262,7 +262,7 @@ function mediaSearchScore(item, query) {
   const exact = title === normalized ? 120 : title.includes(normalized) ? 70 : 0;
   const type = String(item?.type || '').toLowerCase();
   const source = String(item?.source || '').toLowerCase();
-  const clipLike = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo|behind the scenes|episode\s*\d+|part\s*\d+)\b/i.test(title);
+  const clipLike = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo|behind the scenes)\b/i.test(title);
   const clipPenalty = clipLike && type === 'movie' && !/openmovie|commons|archive/i.test(source) ? -160 : 0;
   const sourceBoost = /moviebox|dramachi|fourkhdhub/i.test(source) ? 8 : /archive|openmovie|commons|loc|nasa/i.test(source) ? 5 : 0;
   return exact + hits * 18 + sourceBoost + clipPenalty;

@@ -12,11 +12,12 @@ function functionSource(source, name) {
 const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
 const helpers = vm.createContext({});
 vm.runInContext(
-  `${functionSource(indexSource, 'mediaSearchScore')}\n${functionSource(indexSource, 'rankMediaResults')}\nglobalThis.rankMediaResults = rankMediaResults;`,
+  `${functionSource(indexSource, 'mediaSearchScore')}\n${functionSource(indexSource, 'rankMediaResults')}\nglobalThis.mediaSearchScore = mediaSearchScore;\nglobalThis.rankMediaResults = rankMediaResults;`,
   helpers,
 );
 
 const rankMediaResults = helpers.rankMediaResults;
+const mediaSearchScore = helpers.mediaSearchScore;
 
 test('media ranking keeps lawful and series results, filters trailers and missing ids', () => {
   const items = [
@@ -32,4 +33,10 @@ test('media ranking keeps lawful and series results, filters trailers and missin
   assert.ok(ids.includes('series:1'));
   assert.ok(!ids.includes('trailer:1'));
   assert.equal(results.some((item) => !item.id), false);
+});
+
+test('media score does not penalize movie installment numbering', () => {
+  for (const title of ['Dune: Part Two', 'Dune: Part 2', 'Dune Episode 2']) {
+    assert.equal(mediaSearchScore({ title, type: 'movie', source: 'moviebox' }, 'Dune'), 96);
+  }
 });
