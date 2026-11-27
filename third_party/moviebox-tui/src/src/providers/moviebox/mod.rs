@@ -83,13 +83,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                     episode,
                     self.user_agent(),
                 ) {
-                    if let Some(url) = rel.direct_url() {
-                        let base = url.split('?').next().unwrap_or(url).to_string();
-                        if !base.is_empty() && !seen_urls.insert(base) {
-                            continue;
-                        }
-                    }
-                    releases.push(rel);
+                    push_release_if_unique(&mut releases, &mut seen_urls, rel);
                 }
             }
             Err(error) => log::warn!("moviebox subject details failed: {error}"),
@@ -104,13 +98,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                     episode,
                     self.user_agent(),
                 ) {
-                    if let Some(url) = rel.direct_url() {
-                        let base = url.split('?').next().unwrap_or(url).to_string();
-                        if !base.is_empty() && !seen_urls.insert(base) {
-                            continue;
-                        }
-                    }
-                    releases.push(rel);
+                    push_release_if_unique(&mut releases, &mut seen_urls, rel);
                 }
             }
             Err(error) => {
@@ -174,13 +162,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
             if is_placeholder_size(rel.size_bytes) {
                 continue;
             }
-            if let Some(url) = rel.direct_url() {
-                let base = url.split('?').next().unwrap_or(url).to_string();
-                if !base.is_empty() && !seen_urls.insert(base) {
-                    continue;
-                }
-            }
-            releases.push(rel);
+            push_release_if_unique(&mut releases, &mut seen_urls, rel);
         }
 
         if releases.is_empty() {
@@ -420,6 +402,20 @@ fn is_placeholder_size(size_bytes: Option<u64>) -> bool {
     size_bytes.is_some_and(|size| size < MIN_REAL_RESOURCE_BYTES)
 }
 
+fn push_release_if_unique(
+    releases: &mut Vec<crate::providers::models::Release>,
+    seen_urls: &mut std::collections::HashSet<String>,
+    release: crate::providers::models::Release,
+) {
+    if let Some(url) = release.direct_url() {
+        let base = url.split('?').next().unwrap_or(url).to_string();
+        if !base.is_empty() && !seen_urls.insert(base) {
+            return;
+        }
+    }
+    releases.push(release);
+}
+
 fn parse_mpd_representation_dimensions(mpd: &str) -> Vec<(u64, u64)> {
     fn attribute(tag: &str, name: &str) -> Option<u64> {
         let marker = format!("{name}=");
@@ -590,6 +586,22 @@ mod tests {
             parse_mpd_representation_dimensions(manifest),
             vec![(1920, 1080), (1280, 720)]
         );
+    }
+
+    #[test]
+    fn test_dedupes_signed_streams_by_base_url_after_release_build() {
+        let payload = json!({"data":{"streams":[
+            {"id":"1","url":"https://cdn.example.com/movie.mpd?token=one","size":"500000000"},
+            {"id":"2","url":"https://cdn.example.com/movie.mpd?token=two","size":"500000000"}
+        ]}});
+        let built = adapt::moviebox_play_info_json_to_releases(&payload, 0, 0, "TestAgent");
+        assert_eq!(built.len(), 2);
+        let mut releases = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for release in built {
+            push_release_if_unique(&mut releases, &mut seen, release);
+        }
+        assert_eq!(releases.len(), 1);
     }
 
     #[test]
