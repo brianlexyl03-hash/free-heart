@@ -714,6 +714,18 @@ fn to_dash_mpd(url_str: &str) -> Option<String> {
     }
 }
 
+fn to_hls_m3u8(url_str: &str) -> Option<String> {
+    let base = url_str.trim_end_matches('*').trim_end_matches('/');
+    if !base.is_empty()
+        && (base.starts_with("http://") || base.starts_with("https://"))
+        && base.contains("/hls/")
+    {
+        Some(format!("{base}/index.m3u8"))
+    } else {
+        None
+    }
+}
+
 fn decode_b64_padded(mut s: String) -> Option<Vec<u8>> {
     let padding = (4 - s.len() % 4) % 4;
     if padding > 0 {
@@ -724,7 +736,7 @@ fn decode_b64_padded(mut s: String) -> Option<Vec<u8>> {
         .ok()
 }
 
-pub fn resolve_dash_manifest_from_policy(sign_cookie: &str) -> Option<String> {
+fn resolve_signed_manifest_from_policy(sign_cookie: &str) -> Option<String> {
     for part in sign_cookie.split(';') {
         let trimmed = part.trim();
         if let Some(idx) = trimmed.find("urlprefix=") {
@@ -740,8 +752,9 @@ pub fn resolve_dash_manifest_from_policy(sign_cookie: &str) -> Option<String> {
                 .collect();
             if let Some(decoded_bytes) = decode_b64_padded(normalized) {
                 if let Ok(url_str) = String::from_utf8(decoded_bytes) {
-                    if let Some(mpd) = to_dash_mpd(&url_str) {
-                        return Some(mpd);
+                    if let Some(manifest) = to_dash_mpd(&url_str).or_else(|| to_hls_m3u8(&url_str))
+                    {
+                        return Some(manifest);
                     }
                 }
             }
@@ -776,12 +789,20 @@ pub fn resolve_dash_manifest_from_policy(sign_cookie: &str) -> Option<String> {
                 continue;
             };
 
-            if let Some(mpd) = to_dash_mpd(resource) {
-                return Some(mpd);
+            if let Some(manifest) = to_dash_mpd(resource).or_else(|| to_hls_m3u8(resource)) {
+                return Some(manifest);
             }
         }
     }
     None
+}
+
+pub fn resolve_dash_manifest_from_policy(sign_cookie: &str) -> Option<String> {
+    resolve_signed_manifest_from_policy(sign_cookie).filter(|url| url.ends_with(".mpd"))
+}
+
+pub fn resolve_hls_manifest_from_policy(sign_cookie: &str) -> Option<String> {
+    resolve_signed_manifest_from_policy(sign_cookie).filter(|url| url.ends_with(".m3u8"))
 }
 
 pub fn moviebox_play_info_json_to_releases(
@@ -841,15 +862,17 @@ pub fn moviebox_play_info_json_to_releases(
 
         let stream_url = stream.get("url").and_then(|u| u.as_str()).unwrap_or("");
 
-        let manifest_url = resolve_dash_manifest_from_policy(sign_cookie).or_else(|| {
-            if is_deprecation_notice_url(stream_url) {
-                None
-            } else if stream_url.starts_with("http") {
-                Some(stream_url.to_string())
-            } else {
-                None
-            }
-        });
+        let manifest_url = resolve_dash_manifest_from_policy(sign_cookie)
+            .or_else(|| resolve_hls_manifest_from_policy(sign_cookie))
+            .or_else(|| {
+                if is_deprecation_notice_url(stream_url) {
+                    None
+                } else if stream_url.starts_with("http") {
+                    Some(stream_url.to_string())
+                } else {
+                    None
+                }
+            });
         let Some(playable_url) = manifest_url else {
             continue;
         };
@@ -888,7 +911,11 @@ pub fn moviebox_play_info_json_to_releases(
                 }
             });
         let display_quality = quality.as_deref().unwrap_or("Auto");
-        let stream_kind = "DASH";
+        let stream_kind = if playable_url.ends_with(".m3u8") {
+            "HLS"
+        } else {
+            "DASH"
+        };
         let filename = if season > 0 && episode > 0 {
             format!("{title_prefix} S{season:02}E{episode:02} {display_quality} {codec_disp}")
         } else {
@@ -1402,6 +1429,10 @@ mod tests {
         }
         let hls_cookie = "Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjMuaGFrdW5heW1hdGF0YS5jb20vaGxzLzUyODM0MjAzNzkzODAzMzU1NzYtMS0xLTcyMC05NDYv:sign=9d668fe770e7d41d067f80422544d47e:t=1791308037";
         assert_eq!(resolve_dash_manifest_from_policy(hls_cookie), None);
+        assert_eq!(
+            resolve_hls_manifest_from_policy(hls_cookie).as_deref(),
+            Some("https://sbcdn3.hakunaymatata.com/hls/5283420379380335576-1-1-720-946/index.m3u8")
+        );
     }
 
     #[test]
@@ -1463,6 +1494,7 @@ mod tests {
             "Deprecation notice MP4 must be rejected"
         );
     }
+
     #[test]
     fn test_rotated_placeholder_hash_on_moviebox_other_path_is_rejected() {
         assert!(is_deprecation_notice_url(
@@ -1472,9 +1504,8 @@ mod tests {
             "https://example.com/other/2026/11/27/new-rotated-hash.mp4"
         ));
     }
-
     #[test]
-    fn test_hls_signed_policy_rejected_as_dash_manifest() {
+    fn test_hls_signed_policy_produces_m3u8_release() {
         let payload = json!({
             "code": 0,
             "data": {
@@ -1495,7 +1526,12 @@ mod tests {
             }
         });
         let releases = moviebox_play_info_json_to_releases(&payload, 1, 1, "TestAgent/1.0");
-        assert!(releases.is_empty());
+        assert_eq!(releases.len(), 1);
+        assert_eq!(
+            releases[0].direct_url(),
+            Some("https://sbcdn3.hakunaymatata.com/hls/404231799767024856-1-1-720-974/index.m3u8")
+        );
+        assert!(releases[0].mirrors[0].label.starts_with("HLS "));
     }
 
     #[test]
