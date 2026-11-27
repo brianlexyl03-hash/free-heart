@@ -99,10 +99,12 @@ async function call(path, opts = {}) {
   }
   throw lastError || new CoreBadResponse();
 }
-const parse = (schema, v) => {
+const parse = (schema, v, rawOnFailure = false) => {
   const p = schema.safeParse(v);
   if (!p.success) {
-    console.error('core schema mismatch:', p.error.issues.map((x) => `${x.path.join('.') || '(root)'}: ${x.message}`).join(' | '));
+    const paths = p.error.issues.map((x) => x.path.join('.') || '(root)');
+    console.error('core schema mismatch at', paths.join(', '), p.error.issues.map((x) => `${x.path.join('.') || '(root)'}: ${x.message}`).join(' | '));
+    if (rawOnFailure) return v;
     throw new CoreBadResponse(`Core response schema mismatch: ${p.error.issues.map((x) => `${x.path.join('.') || '(root)'}: ${x.message}`).join(' | ')}`);
   }
   return p.data;
@@ -111,13 +113,19 @@ const parse = (schema, v) => {
 export const core = {
   enabled: () => Boolean(BASE),
   async health() { return parse(Health, await call('/health')); },
-  async search(q, page) { return cached(`search|${String(q).toLowerCase()}|${page}`, 300000, 43200000, async () => parse(Search, await call(`/search?q=${encodeURIComponent(q)}&page=${page}`, { timeoutMs: 10000, retries: 1 }))); },
+  async search(q, page) { return cached(`search|${String(q).toLowerCase()}|${page}`, 180000, 1800000, async () => parse(Search, await call(`/search?q=${encodeURIComponent(q)}&page=${page}`, { timeoutMs: 10000, retries: 1 }), true)); },
   async shorts(q, page) { return cached(`shorts|${String(q).toLowerCase()}|${page}`, 60000, 0, async () => parse(Search, await call(`/shorts?q=${encodeURIComponent(q)}&page=${page}`, { timeoutMs: 16000, retries: 2 }))); },
-  async title(id) { return cached(`title|${id}`, 600000, 43200000, async () => parse(Title, await call(`/title/${encodeURIComponent(id)}`))); },
+  async title(id) { return cached(`title|${id}`, 600000, 43200000, async () => parse(Title, await call(`/title/${encodeURIComponent(id)}`), true)); },
   async resolve(id, episode, resolution) {
-    return cached(`resolve|${id}|${episode ?? ''}|${resolution ?? ''}`, 90000, 0, async () => parse(Resolved, await call('/resolve', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, episode: episode ?? null, resolution: resolution ?? null }),
-    })));
+    const key = `resolve|${id}|${episode ?? ''}|${resolution ?? ''}`;
+    try {
+      return await cached(key, 90000, 0, async () => parse(Resolved, await call('/resolve', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, episode: episode ?? null, resolution: resolution ?? null }),
+      })));
+    } catch (error) {
+      cache.delete(key);
+      throw error;
+    }
   },
 };
