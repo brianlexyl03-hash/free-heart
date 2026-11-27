@@ -111,6 +111,90 @@ pub fn clean_moviebox_title(raw_title: &str) -> &str {
     }
 }
 
+pub fn clean_moviebox_title_owned(raw_title: &str) -> String {
+    let mut normalized = raw_title.trim().to_string();
+    if let Some(pos) = normalized.rfind(" - ") {
+        if normalized[pos + 3..]
+            .trim()
+            .eq_ignore_ascii_case("full movie")
+        {
+            normalized.truncate(pos);
+        }
+    }
+    normalized = normalized.replace('.', " ").replace('_', " ");
+
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let release_marker = tokens.iter().position(|token| {
+        let token = token
+            .trim_matches(['[', ']', '(', ')', ','])
+            .to_ascii_lowercase();
+        let resolution = token.ends_with('p')
+            && token[..token.len().saturating_sub(1)]
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            || matches!(token.as_str(), "4k" | "8k");
+        let source = matches!(
+            token.as_str(),
+            "web-dl"
+                | "webdl"
+                | "webrip"
+                | "web"
+                | "bluray"
+                | "blu-ray"
+                | "bdrip"
+                | "hdrip"
+                | "hdtv"
+                | "dvdrip"
+                | "remux"
+        );
+        let codec = matches!(
+            token.as_str(),
+            "x264" | "x265" | "h264" | "h265" | "hevc" | "av1"
+        );
+        let language = matches!(
+            token.as_str(),
+            "hindi"
+                | "tamil"
+                | "telugu"
+                | "kannada"
+                | "malayalam"
+                | "bengali"
+                | "marathi"
+                | "punjabi"
+                | "gujarati"
+                | "urdu"
+                | "english"
+                | "spanish"
+                | "french"
+                | "german"
+                | "italian"
+                | "japanese"
+                | "korean"
+                | "chinese"
+                | "russian"
+                | "portuguese"
+                | "turkish"
+                | "arabic"
+                | "dub"
+                | "multi"
+        );
+        resolution || source || codec || language
+    });
+
+    if let Some(marker) = release_marker {
+        let mut title_tokens = tokens[..marker].to_vec();
+        if title_tokens
+            .last()
+            .is_some_and(|token| token.len() == 4 && token.chars().all(|c| c.is_ascii_digit()))
+        {
+            title_tokens.pop();
+        }
+        normalized = title_tokens.join(" ");
+    }
+
+    clean_moviebox_title(&normalized).to_string()
+}
+
 fn rfind_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(haystack.len());
@@ -227,5 +311,14 @@ mod tests {
         assert_eq!(clean_moviebox_title(""), "");
         assert_eq!(clean_moviebox_title("   "), "");
         assert_eq!(clean_moviebox_title("Interstellar"), "Interstellar");
+    }
+
+    #[test]
+    fn test_clean_moviebox_title_release_tokens_and_suffixes() {
+        assert_eq!(
+            clean_moviebox_title_owned("Movie.Name.2024.1080p.WEB-DL.x265-GRP"),
+            "Movie Name"
+        );
+        assert_eq!(clean_moviebox_title_owned("Foo - Full Movie"), "Foo");
     }
 }

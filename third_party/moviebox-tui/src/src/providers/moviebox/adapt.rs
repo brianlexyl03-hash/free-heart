@@ -71,8 +71,8 @@ pub fn moviebox_subject_json_to_catalog_item(s: &serde_json::Value) -> Option<Ca
         .get("title")
         .or_else(|| s.get("name"))
         .and_then(|t| t.as_str())
-        .unwrap_or("Unknown")
-        .to_string();
+        .unwrap_or("Unknown");
+    let title = crate::providers::moviebox::title::clean_moviebox_title_owned(title);
 
     let stype = s
         .get("subjectType")
@@ -251,8 +251,8 @@ pub fn moviebox_details_json_to_media_details(
     let title = subject
         .get("title")
         .and_then(|t| t.as_str())
-        .unwrap_or("Unknown")
-        .to_string();
+        .unwrap_or("Unknown");
+    let title = crate::providers::moviebox::title::clean_moviebox_title_owned(title);
 
     let stype = subject
         .get("subjectType")
@@ -792,7 +792,7 @@ pub fn moviebox_play_info_json_to_releases(
         .get("title")
         .and_then(|t| t.as_str())
         .unwrap_or("MovieBox Stream");
-    let title_prefix = crate::providers::moviebox::title::clean_moviebox_title(raw_title_prefix);
+    let title_prefix = crate::providers::moviebox::title::clean_moviebox_title_owned(raw_title_prefix);
     let Some(streams) = data.get("streams").and_then(|s| s.as_array()) else {
         return Vec::new();
     };
