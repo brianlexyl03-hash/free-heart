@@ -556,6 +556,7 @@ pub fn resource_page_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::ReleaseProvider;
 
     #[test]
     fn test_episode_resource_path_targets_exact_episode() {
@@ -679,5 +680,41 @@ mod tests {
         );
         let err = empty_streams_error(0, None);
         assert!(err.to_string().contains("No stream sources"));
+    }
+
+    #[tokio::test]
+    #[ignore = "daily live MovieBox upstream smoke test"]
+    async fn moviebox_upstream_daily_smoke() {
+        let client = MovieBoxClient::new();
+        client.init().await.expect("MovieBox session initializes");
+        let cases = [
+            ("4179386086617137184", 0, 0, "movie"),
+            ("6207982430134357800", 1, 1, "series S01E01"),
+        ];
+        let mut healthy = 0;
+        let mut failures = Vec::new();
+        for (id, season, episode, label) in cases {
+            match client.episode_streams(id, season, episode).await {
+                Ok(releases)
+                    if releases.iter().any(|release| {
+                        release
+                            .direct_url()
+                            .is_some_and(|url| !adapt::is_deprecation_notice_url(url))
+                    }) =>
+                {
+                    healthy += 1
+                }
+                Ok(releases) => failures.push(format!(
+                    "{label}: {} empty/placeholder releases",
+                    releases.len()
+                )),
+                Err(error) => failures.push(format!("{label}: {error}")),
+            }
+        }
+        assert!(
+            healthy > 0,
+            "both fixed MovieBox probes returned no real streams (placeholder, empty, or exhausted): {}",
+            failures.join("; ")
+        );
     }
 }

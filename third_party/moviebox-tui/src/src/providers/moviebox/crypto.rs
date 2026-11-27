@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
-const DEFAULT_SECRET_BYTES: &[u8] = b"\xef\xa8\x91\x97\x4e\xec\xd3\x14\x8d\xf6\x3a\xa6\x11\x60\x2d\xef\xd1\x01\x25\x9b\xa5\x21\x02\x2c\x57\xae\x05\x66\xbd\x8e";
+const DEFAULT_SECRET_BYTES_FALLBACK: &[u8] = b"\xef\xa8\x91\x97\x4e\xec\xd3\x14\x8d\xf6\x3a\xa6\x11\x60\x2d\xef\xd1\x01\x25\x9b\xa5\x21\x02\x2c\x57\xae\x05\x66\xbd\x8e";
 const SIGNATURE_BODY_MAX_BYTES: usize = 102_400;
 
 type HmacMd5 = Hmac<Md5>;
 
-const STOCK_CERT_SHA256: &str = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410";
+const STOCK_CERT_SHA256_FALLBACK: &str =
+    "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410";
 const BUILD_TAG_SALT: &str = "oneroom";
 const BUILD_TAG_HEADER: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("x-client-build");
@@ -31,7 +32,32 @@ fn build_tag_for_cert(ts_ms: u64, rand_part: u32, cert_sha256_hex: &str) -> Stri
 pub fn generate_x_client_build(ts_ms: u64) -> String {
     use rand::RngExt;
     let mut rng = rand::rng();
-    build_tag_for_cert(ts_ms, rng.random_range(0..1000), STOCK_CERT_SHA256)
+    let certificate = std::env::var("MOVIEBOX_CERT_SHA256")
+        .ok()
+        .filter(|value| value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or_else(|| STOCK_CERT_SHA256_FALLBACK.to_string());
+    build_tag_for_cert(ts_ms, rng.random_range(0..1000), &certificate)
+}
+
+fn signing_secret_bytes_from_hex(value: Option<&str>) -> Vec<u8> {
+    let Some(hex) = value.filter(|value| {
+        !value.is_empty() && value.len() % 2 == 0 && value.chars().all(|c| c.is_ascii_hexdigit())
+    }) else {
+        return DEFAULT_SECRET_BYTES_FALLBACK.to_vec();
+    };
+    hex.as_bytes()
+        .chunks_exact(2)
+        .filter_map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|byte| u8::from_str_radix(byte, 16).ok())
+        })
+        .collect()
+}
+
+fn signing_secret_bytes() -> Vec<u8> {
+    let configured = std::env::var("MOVIEBOX_SIGNING_SECRET_HEX").ok();
+    signing_secret_bytes_from_hex(configured.as_deref())
 }
 
 fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
@@ -149,7 +175,8 @@ pub fn generate_x_tr_signature(
     timestamp_ms: u64,
 ) -> String {
     let canonical = build_canonical_string(method, accept, content_type, url, body, timestamp_ms);
-    let Ok(mut mac) = HmacMd5::new_from_slice(DEFAULT_SECRET_BYTES) else {
+    let secret = signing_secret_bytes();
+    let Ok(mut mac) = HmacMd5::new_from_slice(&secret) else {
         log::warn!("moviebox signature fallback: invalid HMAC key material");
         return format!("{}|2|", timestamp_ms);
     };
@@ -344,6 +371,19 @@ mod tests {
         assert_eq!(parts[0], "1700000000000");
         assert_eq!(parts[1], "2");
         assert!(!parts[2].is_empty());
+    }
+
+    #[test]
+    fn test_signing_secret_hex_override_validation() {
+        assert_eq!(signing_secret_bytes_from_hex(Some("00A10f")), vec![0, 161, 15]);
+        assert_eq!(
+            signing_secret_bytes_from_hex(Some("xyz")),
+            DEFAULT_SECRET_BYTES_FALLBACK
+        );
+        assert_eq!(
+            signing_secret_bytes_from_hex(None),
+            DEFAULT_SECRET_BYTES_FALLBACK
+        );
     }
 
     #[test]

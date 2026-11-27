@@ -1,0 +1,21 @@
+name: MovieBox upstream smoke
+
+on:
+  schedule:
+    - cron: '31 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  moviebox-upstream-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Resolve fixed movie and series episode against upstream
+        run: cargo test --manifest-path third_party/moviebox-tui/src/Cargo.toml --lib moviebox_upstream_daily_smoke -- --ignored --nocapture
