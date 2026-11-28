@@ -1,114 +1,90 @@
-# free-heart
+# Free Heart — self-hosted streaming PWA for movie discovery and live matchday
 
-A mobile-first web app for discovering media, watching through permitted sources, saving supported content for offline use, creating short clips, and following live sports fixtures.
+<!-- DEMO GIF PLACEHOLDER — record a short demo GIF and replace this line; see MANUAL_STEPS.md. -->
 
-**Live site:** https://free-heart.de.deplexo.com  
-**Repository:** https://github.com/brianlexyl03-hash/free-heart
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/brianlexyl03-hash/free-heart)
 
-## What it does
+## Screenshots
 
-- **Discover:** browse movies, series, episodes, and live matchday fixtures.
-- **Watch:** use the web player with subtitle and quality controls, plus fallback between supported sources.
-- **Internet Archive:** search and play public Archive.org movie files through the same verified playback pipeline.
-- **Save:** keep supported files for private offline playback.
-- **Create clips:** trim short moments in Clip Studio, add a title and caption, then download or share.
-- **Follow matches:** view fixtures, scores, match details, and broadcaster information supplied by the score provider.
-- **Connect tools:** configure caption providers and hand off publishing through Postiz, n8n, or supported official platform integrations.
+| Discover | Player | Clip Studio |
+|---|---|---|
+| ![Free Heart discovery home screen](assets/app-screenshot.png) | Screenshot slot: `assets/screenshots/player.png` | Screenshot slot: `assets/screenshots/clip-studio.png` |
 
-## Project layout
+## MovieBox API
 
-| Directory | Responsibility |
-|---|---|
-| `web/` | Installable PWA, player, Clip Studio, local storage, and Live Match Center |
-| `server/` | Fastify API, validation, rate limiting, push subscriptions, and service endpoints |
-| `core/` | Rust media-core adapter |
-| `automation/` | Integration guidance for AI providers, n8n, and publishing workflows |
-| `docs/` | Architecture, setup, and feature documentation |
+This repository includes a source-grounded reference to the MovieBox client protocol and a standalone Python client:
 
-## Run locally
+- [MovieBox API reference](docs/moviebox-api.md)
+- [Standalone `moviebox_client.py`](moviebox_client.py)
 
-Requirements: Node.js 20+, Rust 1.90+, and network access for the upstream provider checkout.
+Use the client only in ways permitted by the upstream service and applicable law. The reference documents the behavior implemented in this repository; it does not promise that upstream endpoints or credentials will remain stable.
+
+## Features
+
+- Installable, mobile-first PWA for discovering movies, series, short dramas, live news, and matchday information.
+- Playback with subtitle and quality controls and fallback between supported sources.
+- Internet Archive discovery and playback for supported public media.
+- Private offline saves for supported files and a built-in Clip Studio for short edits.
+- Optional caption tools, push notifications, and publishing hand-offs through configured integrations.
+
+## Quick start
+
+Requirements: Node.js 20+, Rust 1.90+, and network access for the pinned upstream provider checkout.
 
 ```sh
 sh scripts/vendor-upstream.sh
 sh scripts/start.sh
 ```
 
-Then open http://localhost:3000.
+Open [http://localhost:3000](http://localhost:3000). The application is also deployed at [free-heart.de.deplexo.com](https://free-heart.de.deplexo.com).
 
-To check the server separately:
+To run the standalone MovieBox search client, install its only non-standard dependency and pass a search term:
 
 ```sh
-cd server
-npm ci
-npm run check
+python -m pip install curl_cffi
+python moviebox_client.py "Inception"
 ```
 
-## Deploy
+## Attribution
 
-The repository includes a Dockerfile and a Render Blueprint.
+The Rust media-core portion is vendored from MovieBox-Tui. Review [PROVENANCE.md](PROVENANCE.md) and [NOTICE](NOTICE) for the recorded source revision and attribution details.
 
-1. Create a Render Blueprint from this repository.
-2. Set `PUBLIC_SITE_URL` to the deployed HTTPS address.
-3. Add only the environment variables required by the features you enable.
-4. Check `/api/health`, `/robots.txt`, `/sitemap.xml`, and `/news-sitemap.xml` after deployment.
+## License
 
-Render provides `PORT`. The gateway binds to `0.0.0.0`; the Rust sidecar is intended to remain private within the deployment.
+The project includes [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE) license files. Third-party components and vendored upstream code retain their applicable notices and license terms; see [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md).
 
-### Configuration
+## Deployment and configuration
+
+The repository includes a Dockerfile and a Render Blueprint. To deploy with Render, create a Blueprint from this repository and set `PUBLIC_SITE_URL` to the deployed HTTPS origin. Render provides `PORT`; the gateway binds to `0.0.0.0`, while the Rust sidecar is intended to remain private within the deployment.
 
 | Variable | Purpose |
 |---|---|
-| `PUBLIC_SITE_URL` | Canonical URLs, Open Graph metadata, robots, and sitemap |
-| `NEWS_DB_FILE` | Persistent store for recent attributed news items |
-| `NEWS_RSS_FEEDS` | Optional permissioned RSS/Atom feeds for corroboration and official updates |
-| `SEARCH_AD_URL`, `SEARCH_AD_*` | Optional clearly labelled sponsored tile between search results |
-| `FIRST_PARTY_CAMPAIGNS_ENABLED`, `FIRST_PARTY_CAMPAIGNS_JSON` | Rotating cross-promotions for your own apps and features |
+| `PUBLIC_SITE_URL` | Canonical URLs, Open Graph metadata, robots, and sitemaps |
+| `NEWS_DB_FILE`, `NEWS_RSS_FEEDS` | Optional persistent store and permissioned news feeds |
+| `SEARCH_AD_URL`, `SEARCH_AD_*` | Optional, clearly labelled sponsored search tile |
+| `FIRST_PARTY_CAMPAIGNS_ENABLED`, `FIRST_PARTY_CAMPAIGNS_JSON` | Optional cross-promotions for your own apps and features |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Optional Web Push delivery |
 | `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | Optional server-managed caption provider |
 | `ADMIN_PASSWORD` | Protects owner controls |
 | `SOCIAL_WHATSAPP_URL` | Optional contact link |
-| `PUSH_CONCURRENCY` | Bounded parallel Web Push fan-out for subscribed devices |
-| `LIVE_ALERT_INTERVAL_MS` | Live-score polling interval, safely bounded to 5–120 seconds |
+| `PUSH_CONCURRENCY`, `LIVE_ALERT_INTERVAL_MS` | Bounded push fan-out and live-score polling |
 | `UPSTREAM_COMMIT` | Records the pinned upstream provider revision |
 
-Keep secrets in your deployment environment. Do not commit real API keys, passwords, or private credentials.
-
-## Advertising and playback
-
-Free Heart has no owner-published global video-ad feature. The stream gateway rejects known advertising redirect hosts and HTML landing-page responses rather than presenting them as playable media. Provider-side server-inserted ads embedded inside a valid media stream cannot be reliably removed by the app without altering the provider's stream or violating its access rules.
+Keep secrets in the deployment environment; do not commit API keys, passwords, or private credentials.
 
 ## Responsible use and current limitations
 
-- Use media sources and clips that you are authorized to access and republish.
-- The project does not claim to bypass paywalls, geo restrictions, authentication, or provider access controls.
-- HLS playback uses the authenticated relay; downloads use the server-side FFmpeg remux path when FFmpeg is available in the deployment image.
-- Browser background work and push delivery depend on device, browser, and deployment configuration.
-- Push notifications require valid VAPID configuration.
-- Caption generation requires a configured provider or local model.
-- Search indexing and ranking depend on the deployed site and external search engines; no ranking position is guaranteed.
-
-## Attribution and licenses
-
-The repository includes MIT and Apache-2.0 license files. Review [PROVENANCE.md](PROVENANCE.md) and [NOTICE](NOTICE) for upstream attribution and licensing details.
-
-## Verification
-
-See [TEST_REPORT.md](TEST_REPORT.md) for the checks recorded by the project.
-
-## Contributing
-
-Issues and pull requests are welcome. Please describe the problem, include reproduction steps where relevant, and run the applicable checks before submitting a change.
+Use media sources and clips that you are authorized to access and republish. The project does not claim to bypass paywalls, geo restrictions, authentication, DRM, or provider access controls. Provider availability and upstream APIs can change without notice. HLS playback uses the authenticated relay; downloads use the server-side FFmpeg remux path when FFmpeg is available. Browser background work and push delivery depend on device, browser, and deployment configuration. Search indexing and ranking depend on the deployed site and external search engines; no ranking position is guaranteed.
 
 ## Contact and collaboration
 
-Software engineer open to thoughtful collaboration, engineering discussions and project contributions.
+Software engineer open to thoughtful collaboration, engineering discussions, and project contributions.
 
 - Email: [brianlexyl03@gmail.com](mailto:brianlexyl03@gmail.com)
 - WhatsApp: [+254 769 485 902](https://wa.me/254769485902)
 
-Please include the repository, issue or feature area in your message.
+Please include the repository, issue, or feature area in your message.
 
-## Developer portfolio and releases
+## Contributing and project updates
 
-See the [central project, download and achievement index](https://github.com/brianlexyl03-hash/fuskamo/blob/main/PORTFOLIO.md) for verified APK downloads, web-app deployment status, engineering achievements and collaboration details.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, test commands, and how to add a provider. For architecture and feature details, start with the documentation in [`docs/`](docs/). See [TEST_REPORT.md](TEST_REPORT.md) for recorded checks and the [central project, download, and achievement index](https://github.com/brianlexyl03-hash/fuskamo/blob/main/PORTFOLIO.md) for verified project updates.
