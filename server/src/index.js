@@ -15,6 +15,7 @@ import { isAdminAuthorized, redactDiagnosticText, redactDiagnosticUrl, redactDia
 import { searchArchive, getArchiveTitle, resolveArchive } from './archive-org.js';
 import { searchOpenMedia, getOpenMediaTitle, resolveOpenMedia, isOpenMediaId } from './open-media-sources.js';
 import { registerLiveScores } from './live-scores.js';
+import { registerMusicRoutes } from './music.js';
 import { registerLiveAlerts, startLiveAlerts } from './live-alerts.js';
 import { parseLiveChannelSources, getLiveChannelPlayback } from './live-video-sources.js';
 import { hasSubscription, registerPushRoutes, sendToEndpoint, sendToEndpoints } from './push-notifications.js';
@@ -49,6 +50,7 @@ app.addHook('onResponse', async (_req, reply) => {
 await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
 
 registerPushRoutes(app);
+registerMusicRoutes(app);
 registerLiveScores(app);
 registerLiveAlerts(app, { hasSubscription });
 startLiveAlerts({ sendTo: sendToEndpoint, sendMany: sendToEndpoints, log: app.log });
