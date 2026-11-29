@@ -21,8 +21,9 @@ Use the client only in ways permitted by the upstream service and applicable law
 
 ## Features
 
-- Installable, mobile-first PWA for discovering movies, series, short dramas, live news, and matchday information.
+- Installable, mobile-first PWA for discovering movies, series, short dramas, live news, matchday information, and independent music.
 - Playback with subtitle and quality controls and fallback between supported sources.
+- Audius-powered music discovery, track streaming, persistent mini-player, liked songs, and locally saved playlists. Music runs through separate `/api/music/*` routes and does not modify movie playback.
 - Internet Archive discovery and playback for supported public media.
 - Private offline saves for supported files and a built-in Clip Studio for short edits.
 - Optional caption tools, push notifications, and publishing hand-offs through configured integrations.
@@ -69,6 +70,8 @@ The repository includes a Dockerfile and a Render Blueprint. To deploy with Rend
 | `SOCIAL_WHATSAPP_URL` | Optional contact link |
 | `PUSH_CONCURRENCY`, `LIVE_ALERT_INTERVAL_MS` | Bounded push fan-out and live-score polling |
 | `UPSTREAM_COMMIT` | Records the pinned upstream provider revision |
+| `AUDIUS_APP_NAME` | Optional Audius application identifier (defaults to `freeheart`) |
+| `AUDIUS_API_KEY` | Optional server-side Audius API key; never expose it to the browser |
 
 Keep secrets in the deployment environment; do not commit API keys, passwords, or private credentials.
 
