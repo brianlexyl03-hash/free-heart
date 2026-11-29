@@ -71,7 +71,7 @@ The repository includes a Dockerfile and a Render Blueprint. To deploy with Rend
 | `PUSH_CONCURRENCY`, `LIVE_ALERT_INTERVAL_MS` | Bounded push fan-out and live-score polling |
 | `UPSTREAM_COMMIT` | Records the pinned upstream provider revision |
 | `AUDIUS_APP_NAME` | Optional Audius application identifier (defaults to `freeheart`) |
-| `AUDIUS_API_KEY` | Optional server-side Audius API key; never expose it to the browser |
+| `AUDIUS_API_KEY` | Server-side Audius API key sent as x-api-key; never expose it to the browser |
 
 Keep secrets in the deployment environment; do not commit API keys, passwords, or private credentials.
 
