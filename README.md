@@ -23,7 +23,7 @@ Use the client only in ways permitted by the upstream service and applicable law
 
 - Installable, mobile-first PWA for discovering movies, series, short dramas, live news, matchday information, and independent music.
 - Playback with subtitle and quality controls and fallback between supported sources.
-- Audius-powered music discovery, track streaming, persistent mini-player, liked songs, and locally saved playlists. Music runs through separate `/api/music/*` routes and does not modify movie playback.
+- Audius-powered music discovery with queue management (Play Next, Add to Queue, shuffle, repeat, and automatic discovery), persistent mini-player, liked songs, and locally saved playlists. Free Heart Radio adds mood/genre stations with listener feedback plus HTTPS live-station discovery through Radio Browser. Free Heart Newsroom turns attributed global RSS reports into device-spoken briefings and can periodically check for new stories. Audio features run through separate `/api/music/*`, `/api/radio/*`, and `/api/audio/news` routes and do not modify movie playback.
 - Internet Archive discovery and playback for supported public media.
 - Private offline saves for supported files and a built-in Clip Studio for short edits.
 - Optional caption tools, push notifications, and publishing hand-offs through configured integrations.
