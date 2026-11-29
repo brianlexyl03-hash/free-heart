@@ -1,6 +1,6 @@
 const app = document.getElementById('app');
 const KEY = 'free.music.library.v1';
-const state = { tracks: [], queue: [], index: -1, tab: 'discover', query: '', loading: false };
+const state = { tracks: [], queue: [], index: -1, tab: 'discover', query: '', loading: false, shuffle: false, repeat: false };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = (n) => { n = Math.max(0, Number(n) || 0); return Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'); };
 const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{"liked":[],"playlists":[]}'); } catch { return {liked:[],playlists:[]}; } };
@@ -9,7 +9,7 @@ let library = read();
 let audio = document.getElementById('free-music-audio');
 if (!audio) { audio = document.createElement('audio'); audio.id = 'free-music-audio'; audio.preload = 'none'; audio.crossOrigin = 'anonymous'; document.body.appendChild(audio); }
 let bar = document.getElementById('free-music-bar');
-if (!bar) { bar = document.createElement('aside'); bar.id = 'free-music-bar'; bar.className = 'music-player-bar'; bar.hidden = true; bar.innerHTML = '<img class="music-bar-art" alt=""><div class="music-bar-meta"><b class="music-bar-title"></b><small class="music-bar-artist"></small><input class="music-bar-seek" type="range" min="0" max="1000" value="0" aria-label="Seek"></div><button data-music-action="prev" aria-label="Previous">|◀</button><button data-music-action="toggle" aria-label="Play or pause">▶</button><button data-music-action="next" aria-label="Next">▶|</button><button data-music-action="close" aria-label="Close player">×</button>'; document.body.appendChild(bar); }
+if (!bar) { bar = document.createElement('aside'); bar.id = 'free-music-bar'; bar.className = 'music-player-bar'; bar.hidden = true; bar.innerHTML = '<img class="music-bar-art" alt=""><div class="music-bar-meta"><b class="music-bar-title"></b><small class="music-bar-artist"></small><input class="music-bar-seek" type="range" min="0" max="1000" value="0" aria-label="Seek"></div><button data-music-action="shuffle" aria-label="Toggle shuffle">⤨</button><button data-music-action="prev" aria-label="Previous">|◀</button><button data-music-action="toggle" aria-label="Play or pause">▶</button><button data-music-action="next" aria-label="Next">▶|</button><button data-music-action="repeat" aria-label="Toggle repeat">↻</button><button data-music-action="close" aria-label="Close player">×</button>'; document.body.appendChild(bar); }
 const current = () => state.queue[state.index] || null;
 function paintBar() {
  const t=current(); bar.hidden=!t; if(!t)return;
@@ -29,11 +29,11 @@ function playAt(i) {
  const t=current(); audio.src='/api/music/stream/'+encodeURIComponent(t.id); audio.play().catch(()=>{});
  paintBar(); mediaSession(t); renderRows();
 }
-function next(){ if(state.index<state.queue.length-1) playAt(state.index+1); else if(state.queue.length) playAt(0); }
+function next(){ if(!state.queue.length)return; if(state.shuffle&&state.queue.length>1){let i=state.index;while(i===state.index)i=Math.floor(Math.random()*state.queue.length);playAt(i);return;} if(state.index<state.queue.length-1)playAt(state.index+1);else if(state.repeat)playAt(0);else{audio.pause();audio.currentTime=0;} }
 function previous(){ if(audio.currentTime>3){audio.currentTime=0;return;} if(state.index>0)playAt(state.index-1); }
 audio.addEventListener('play',paintBar); audio.addEventListener('pause',paintBar); audio.addEventListener('ended',next);
 audio.addEventListener('timeupdate',()=>{const seek=bar.querySelector('.music-bar-seek');if(seek&&audio.duration)seek.value=String(Math.round(audio.currentTime/audio.duration*1000));});
-bar.addEventListener('click',e=>{const b=e.target.closest('[data-music-action]');if(!b)return;({toggle:()=>audio.paused?audio.play().catch(()=>{}):audio.pause(),next,prev:previous,close:()=>{audio.pause();audio.removeAttribute('src');bar.hidden=true;}}[b.dataset.musicAction]||(()=>{}))();});
+bar.addEventListener('click',e=>{const b=e.target.closest('[data-music-action]');if(!b)return;({toggle:()=>audio.paused?audio.play().catch(()=>{}):audio.pause(),next,prev:previous,shuffle:()=>{state.shuffle=!state.shuffle;b.classList.toggle('active',state.shuffle);b.setAttribute('aria-pressed',String(state.shuffle));},repeat:()=>{state.repeat=!state.repeat;b.classList.toggle('active',state.repeat);b.setAttribute('aria-pressed',String(state.repeat));},close:()=>{audio.pause();audio.removeAttribute('src');bar.hidden=true;}}[b.dataset.musicAction]||(()=>{}))();});
 bar.querySelector('.music-bar-seek').addEventListener('input',e=>{if(audio.duration)audio.currentTime=audio.duration*(Number(e.target.value)/1000);});
 function liked(id){return library.liked.some(x=>x.id===id);}
 function toggleLike(t){library.liked=liked(t.id)?library.liked.filter(x=>x.id!==t.id):[t,...library.liked].slice(0,500);save(library);renderRows();}
