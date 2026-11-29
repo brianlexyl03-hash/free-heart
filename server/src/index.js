@@ -11,6 +11,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { core, CoreUnavailable, CoreBadResponse, CoreClientError } from './core.js';
+import { isAdminAuthorized, redactDiagnosticText, redactDiagnosticUrl, redactDiagnosticValue, redactMintPath } from './diagnostics.js';
 import { searchArchive, getArchiveTitle, resolveArchive } from './archive-org.js';
 import { searchOpenMedia, getOpenMediaTitle, resolveOpenMedia, isOpenMediaId } from './open-media-sources.js';
 import { registerLiveScores } from './live-scores.js';
@@ -143,6 +144,7 @@ const Resolution = z.coerce.number().int().min(144).max(4320);
 const tokens = new Map();
 const TTL = 6 * 60 * 60 * 1000; // long enough for full movies; refreshed on every use
 setInterval(() => { const n = Date.now(); for (const [k, v] of tokens) if (v.exp < n) tokens.delete(k); }, 60000).unref();
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 // Provider signing headers stay in the server-side token record; none are returned to the browser.
 const ALLOWED_HDRS = new Set(['referer', 'user-agent', 'cookie', 'origin']);
 const liveChannelSources = parseLiveChannelSources();
@@ -180,18 +182,23 @@ function mintSmart(url, headers, kind, res, targetResolution, expectedDuration) 
   return kind !== 'hls' || targetResolution ? m.replace('/api/stream/', '/api/remux/') : m;
 }
 const FULL_MEDIA_MIN_SECONDS = Math.max(31, Number(process.env.FULL_MEDIA_MIN_SECONDS) || 45);
-async function passesRuntimeCheck(candidate, expectedDuration, allowShortMedia = false) {
-  if (!haveFfmpeg()) return true;
-  const info = await probe(candidate.url, candidate.headers || {}, 5000);
+async function passesRuntimeCheck(candidate, expectedDuration, allowShortMedia = false, diagnostic = null) {
+  const finish = (passes, reason, info = null) => {
+    if (diagnostic) Object.assign(diagnostic, { ffprobe: info ? redactDiagnosticValue(info) : null, passesRuntimeCheck: passes, reason });
+    return passes;
+  };
+  if (!haveFfmpeg()) return finish(true, 'ffprobe_unavailable');
+  const info = await probe(candidate.url, candidate.headers || {}, 5000, diagnostic ? { includeRaw: true } : undefined);
   // A probe timeout is unknown, not proof that a valid signed CDN URL is bad.
-  if (!info) return true;
-  if (!info.video || !Number.isFinite(info.duration) || info.duration <= 0) return false;
+  if (!info) return finish(true, 'probe_inconclusive');
+  if (!info.video) return finish(false, 'no_video_stream', info);
+  if (!Number.isFinite(info.duration) || info.duration <= 0) return finish(false, 'invalid_duration', info);
   // A full movie/episode that lasts only a few seconds is almost always an
   // ad, update clip, or redirect interstitial. Reject it before minting a
   // browser token so the resolver can continue to the next mirror.
-  if (!allowShortMedia && info.duration < FULL_MEDIA_MIN_SECONDS) return false;
-  if (!allowShortMedia && expectedDuration && info.duration < Math.max(45, expectedDuration * 0.45)) return false;
-  return true;
+  if (!allowShortMedia && info.duration < FULL_MEDIA_MIN_SECONDS) return finish(false, 'below_full_media_floor', info);
+  if (!allowShortMedia && expectedDuration && info.duration < Math.max(45, expectedDuration * 0.45)) return finish(false, 'below_expected_runtime_floor', info);
+  return finish(true, 'passed', info);
 }
 function authorizedManifestUrls() {
   return String(process.env.STREAM_ADDON_MANIFESTS || '')
@@ -450,12 +457,12 @@ app.get('/api/title/:id', async (req) => {
   return core.title(id);
 });
 
-app.post('/api/resolve', { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } }, async (req) => {
-  const b = z.object({ id: Id, episode: z.string().max(64).optional(), resolution: Resolution.nullish() }).parse(req.body);
+async function resolveMedia(b, req, trace = null) {
   let r;
   let coreError;
   const isArchive = b.id.startsWith('archive:');
   const isOpenMedia = isOpenMediaId(b.id);
+  if (trace) Object.assign(trace, { stage: 'provider_resolve', providerCandidates: [], winnerMintResult: null });
   const scraperPromise = isArchive || isOpenMedia
     ? Promise.resolve({ streams: [], rejected: [] })
     : runAuthorizedScraper(b.id, b.episode ? 'series' : 'movie', b.episode);
@@ -497,19 +504,36 @@ app.post('/api/resolve', { config: { rateLimit: { max: 90, timeWindow: '1 minute
   }
 
   const scraped = await scraperPromise;
-  const sourceCandidates = [
-    ...(r?.candidates || (r?.url ? [{ url: r.url, kind: r.kind, headers: r.headers }] : [])),
-    ...scraped.streams.map((stream) => ({ url: stream.url, kind: stream.kind, headers: stream.headers || {} })),
-  ];
+  const coreCandidates = r?.candidates || (r?.url ? [{ url: r.url, kind: r.kind, headers: r.headers }] : []);
+  const sourceCandidates = [...coreCandidates, ...scraped.streams.map((stream) => ({ ...stream, headers: stream.headers || {} }))];
+  if (trace) {
+    trace.providerCandidates = sourceCandidates.map((candidate, index) => ({
+      order: index + 1,
+      provider: String(candidate.provider || candidate.source || r?.provider || (index < coreCandidates.length ? (isArchive ? 'archive' : isOpenMedia ? 'open-media' : b.id.split(':', 1)[0] || 'core') : 'authorized-stremio-addon')),
+      kind: String(candidate.kind || 'file'),
+      rawUrl: redactDiagnosticUrl(candidate.url),
+      ffprobe: null,
+      passesRuntimeCheck: null,
+      reason: 'not_checked',
+    }));
+    trace.core = coreError
+      ? { status: 'error', name: String(coreError.name || 'Error'), kind: String(coreError.kind || ''), message: redactDiagnosticText(coreError.message) }
+      : { status: r ? 'resolved' : 'empty', provider: String(r?.provider || b.id.split(':', 1)[0] || 'core'), candidateCount: coreCandidates.length };
+    trace.authorizedAddonCandidateCount = scraped.streams.length;
+    trace.authorizedAddonRejections = (scraped.rejected || []).map(redactDiagnosticText);
+  }
   if (!sourceCandidates.length && coreError) throw coreError;
   if (!sourceCandidates.length) throw new CoreClientError(404, 'no_playable_stream', 'No directly playable media was found for this title.');
   const allowShortMedia = isArchive || isOpenMedia || /^wefeedshort:/i.test(b.id);
   req.log.info({ wanted: b.resolution, selected: r?.selectedResolution, kind: r?.kind, coreCandidates: r?.candidates?.length || 0, authorizedCandidates: scraped.streams.length, archive: isArchive, openMedia: isOpenMedia }, 'resolve debug');
-  const checkedCandidates = (await Promise.all(sourceCandidates.map(async (candidate) => ({
+  if (trace) trace.stage = 'runtime_verification';
+  const checks = await Promise.all(sourceCandidates.map(async (candidate, index) => ({
     candidate,
-    valid: await passesRuntimeCheck(candidate, r?.expectedDurationSeconds, allowShortMedia),
-  })))).filter((item) => item.valid).map((item) => item.candidate);
+    valid: await passesRuntimeCheck(candidate, r?.expectedDurationSeconds, allowShortMedia, trace?.providerCandidates[index] || null),
+  })));
+  const checkedCandidates = checks.filter((item) => item.valid).map((item) => item.candidate);
   if (!checkedCandidates.length) throw new CoreClientError(502, 'no_verified_media', 'No source passed video and runtime verification; short ad or interstitial clips were rejected.');
+  if (trace) trace.stage = 'minting';
   const candidates = checkedCandidates.map((candidate) => ({
     kind: candidate.kind,
     stream: mintSmart(candidate.url, candidate.headers, candidate.kind, r?.selectedResolution || 0, b.resolution ?? null, r?.expectedDurationSeconds ?? null),
@@ -518,6 +542,19 @@ app.post('/api/resolve', { config: { rateLimit: { max: 90, timeWindow: '1 minute
     ...candidate,
     download: candidate.kind === 'hls' ? candidate.stream.replace('/api/stream/', '/api/hls-download/') : candidate.stream,
   }));
+  if (trace) {
+    const winnerIndex = checks.findIndex((item) => item.valid);
+    const winner = withDownloads[0];
+    trace.stage = 'minted';
+    trace.winnerMintResult = winner ? {
+      candidateOrder: winnerIndex + 1,
+      minted: true,
+      kind: winner.kind,
+      stream: redactMintPath(winner.stream),
+      download: redactMintPath(winner.download),
+      tokenReturned: false,
+    } : null;
+  }
   return {
     kind: r?.kind || candidates[0]?.kind || 'file',
     stream: withDownloads[0]?.stream || mint(sourceCandidates[0].url, sourceCandidates[0].headers),
@@ -527,6 +564,34 @@ app.post('/api/resolve', { config: { rateLimit: { max: 90, timeWindow: '1 minute
     resolutions: r?.resolutions || [],
     selectedResolution: r?.selectedResolution || 0,
   };
+}
+
+app.post('/api/resolve', { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } }, async (req) => {
+  const b = z.object({ id: Id, episode: z.string().max(64).optional(), resolution: Resolution.nullish() }).parse(req.body);
+  return resolveMedia(b, req);
+});
+
+app.get('/api/debug/resolve/:id', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+  reply.header('cache-control', 'no-store');
+  if (!isAdminAuthorized(req, ADMIN_PASSWORD)) return reply.code(ADMIN_PASSWORD ? 401 : 404).send({ error: ADMIN_PASSWORD ? 'unauthorized' : 'not_found' });
+  const b = z.object({
+    id: Id,
+    episode: z.string().max(64).optional(),
+    resolution: Resolution.nullish(),
+  }).parse({ id: req.params.id, ...(req.query || {}) });
+  const trace = { id: b.id, episode: b.episode || null, resolution: b.resolution || null, providerCandidates: [], winnerMintResult: null };
+  try {
+    await resolveMedia(b, req, trace);
+    trace.outcome = { ok: true };
+  } catch (error) {
+    trace.outcome = {
+      ok: false,
+      status: Number(error?.statusCode || error?.status) || 500,
+      kind: String(error?.kind || error?.code || 'resolve_error'),
+      message: redactDiagnosticText(error?.message || error),
+    };
+  }
+  return { trace };
 });
 
 app.post('/api/verify', { config: { rateLimit: { max: 180, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -579,6 +644,36 @@ function isHlsResponse(response, sourceUrl) {
   const contentType = String(response.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('mpegurl') || contentType.includes('vnd.apple.mpegurl')) return true;
   try { return new URL(sourceUrl).pathname.toLowerCase().endsWith('.m3u8'); } catch { return false; }
+}
+async function logNonMediaResponse(log, response, context, bodyText = null) {
+  let bytes;
+  if (bodyText !== null) bytes = Buffer.from(String(bodyText)).subarray(0, 512);
+  else if (response?.body) {
+    let previewResponse = response;
+    try { previewResponse = response.clone(); } catch { /* fall back to the original when cloning is unavailable */ }
+    const reader = previewResponse.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (total < 512) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part = Buffer.from(value).subarray(0, 512 - total);
+        chunks.push(part);
+        total += part.length;
+      }
+    } catch { /* preview logging must not replace the resolver failure */ }
+    finally { try { await reader.cancel(); } catch {} }
+    bytes = Buffer.concat(chunks, total);
+  } else bytes = Buffer.alloc(0);
+  const rawPreview = bytes.toString('utf8');
+  log?.debug({
+    context,
+    status: response?.status || null,
+    contentType: String(response?.headers?.get('content-type') || '').slice(0, 120),
+    url: redactDiagnosticUrl(response?.url || ''),
+    first512Bytes: redactDiagnosticText(rawPreview).slice(0, 512),
+  }, 'non-media upstream response');
 }
 function proxyHlsUri(value, baseUrl, headers) {
   if (!value || /^(data:|https?:\/\/[^\s]+\/api\/stream\/)/i.test(value)) return value;
@@ -638,6 +733,7 @@ app.get('/api/stream/:token', { config: { rateLimit: { max: 1500, timeWindow: '1
       }
       if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 429 && r.status !== 408)) break;
       lastStatus = r.status;
+      await logNonMediaResponse(req.log, r, 'stream_retry_response');
       try { await r.body?.cancel(); } catch {}
       r = undefined;
     } catch (err) {
@@ -654,8 +750,11 @@ app.get('/api/stream/:token', { config: { rateLimit: { max: 1500, timeWindow: '1
   }
   const finalUrl = r.url || e.url;
   const finalType = String(r.headers.get('content-type') || '').toLowerCase();
+  if (r.ok && !isHlsResponse(r, e.url) && (/^text\//.test(finalType) || /application\/(?:json|xml|xhtml\+xml)/.test(finalType))) {
+    await logNonMediaResponse(req.log, r, 'stream_non_media_content_type');
+  }
   if (isAdRedirectTarget(finalUrl) || finalType.includes('text/html') || finalType.includes('application/xhtml+xml')) {
-    try { await r.body?.cancel(); } catch {}
+    await logNonMediaResponse(req.log, r, 'stream_non_media_redirect');
     return reply.code(502).send({
       error: 'non_media_redirect',
       message: 'The selected source redirected to an advertising or web page instead of a media stream. Choose another source.',
@@ -663,13 +762,14 @@ app.get('/api/stream/:token', { config: { rateLimit: { max: 1500, timeWindow: '1
   }
 
   if (!r.ok && r.status !== 416) {
-    try { await r.body?.cancel(); } catch {}
+    await logNonMediaResponse(req.log, r, 'stream_upstream_rejected');
     return reply.code(r.status).send({ error: 'upstream_rejected', message: upstreamMessage(r.status) });
   }
 
   if (r.ok && isHlsResponse(r, e.url)) {
     const manifest = await r.text().catch(() => '');
     if (!manifest || manifest.length > 2_000_000) {
+      await logNonMediaResponse(req.log, r, 'stream_invalid_hls_manifest', manifest);
       return reply.code(502).send({ error: 'invalid_manifest', message: 'The source returned an empty or oversized HLS manifest.' });
     }
     reply.code(200).type('application/vnd.apple.mpegurl; charset=utf-8');
@@ -695,15 +795,21 @@ function hlsAttr(line, name) {
   return match ? match[1] : '';
 }
 
-async function fetchHlsText(url, headers, signal) {
+async function fetchHlsText(url, headers, signal, log) {
   const response = await fetch(url, { headers, redirect: 'follow', signal });
-  if (!response.ok) throw new Error(`HLS manifest returned HTTP ${response.status}`);
+  if (!response.ok) {
+    await logNonMediaResponse(log, response, 'hls_manifest_rejected');
+    throw new Error(`HLS manifest returned HTTP ${response.status}`);
+  }
   const text = await response.text();
-  if (!text || text.length > 2_000_000 || !/^\s*#EXTM3U/i.test(text)) throw new Error('The source returned an invalid HLS manifest.');
+  if (!text || text.length > 2_000_000 || !/^\s*#EXTM3U/i.test(text)) {
+    await logNonMediaResponse(log, response, 'hls_manifest_invalid', text);
+    throw new Error('The source returned an invalid HLS manifest.');
+  }
   return { text, url: response.url || url };
 }
 
-async function hlsSegments(manifestUrl, manifestText, headers, signal) {
+async function hlsSegments(manifestUrl, manifestText, headers, signal, log) {
   let text = manifestText;
   let base = manifestUrl;
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -717,7 +823,7 @@ async function hlsSegments(manifestUrl, manifestText, headers, signal) {
     }
     variants.sort((a, b) => b.bandwidth - a.bandwidth);
     if (!variants.length) throw new Error('The HLS master playlist has no media variant.');
-    const selected = await fetchHlsText(variants[0].url, headers, signal);
+    const selected = await fetchHlsText(variants[0].url, headers, signal, log);
     text = selected.text; base = selected.url;
   }
   const media = [];
@@ -732,14 +838,23 @@ async function hlsSegments(manifestUrl, manifestText, headers, signal) {
   return media;
 }
 
-async function fetchHlsSegment(url, headers, signal, index) {
+async function fetchHlsSegment(url, headers, signal, index, log) {
   let last;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const response = await fetch(url, { headers, redirect: 'follow', signal });
-      if (!response.ok) throw new Error(`segment ${index} returned HTTP ${response.status}`);
+      if (!response.ok) {
+        await logNonMediaResponse(log, response, `hls_segment_${index}_rejected`);
+        throw new Error(`segment ${index} returned HTTP ${response.status}`);
+      }
       const type = String(response.headers.get('content-type') || '').toLowerCase();
-      if (type.includes('text/html') || type.includes('application/json')) throw new Error(`segment ${index} returned non-media content`);
+      if (/^text\//.test(type) || /application\/(?:json|xml|xhtml\+xml)/.test(type)) {
+        await logNonMediaResponse(log, response, `hls_segment_${index}_non_media_content_type`);
+      }
+      if (type.includes('text/html') || type.includes('application/json')) {
+        await logNonMediaResponse(log, response, `hls_segment_${index}_non_media`);
+        throw new Error(`segment ${index} returned non-media content`);
+      }
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (!bytes.length) throw new Error(`segment ${index} was empty`);
       return bytes;
@@ -757,8 +872,8 @@ async function packageHlsDownload(req, reply, entry) {
   reply.raw.on('close', () => { if (!reply.raw.writableFinished) ac.abort(); });
   let workDir = '';
   try {
-    const manifest = await fetchHlsText(entry.url, headers, ac.signal);
-    const urls = await hlsSegments(manifest.url, manifest.text, headers, ac.signal);
+    const manifest = await fetchHlsText(entry.url, headers, ac.signal, req.log);
+    const urls = await hlsSegments(manifest.url, manifest.text, headers, ac.signal, req.log);
     workDir = await mkdtemp(path.join(os.tmpdir(), 'free-heart-hls-'));
     const files = new Array(urls.length);
     let cursor = 0;
@@ -768,7 +883,7 @@ async function packageHlsDownload(req, reply, entry) {
         const index = cursor;
         cursor += 1;
         if (index >= urls.length) return;
-        const bytes = await fetchHlsSegment(urls[index], headers, ac.signal, index);
+        const bytes = await fetchHlsSegment(urls[index], headers, ac.signal, index, req.log);
         const filename = path.join(workDir, `${String(index).padStart(6, '0')}.seg`);
         await writeFile(filename, bytes);
         files[index] = filename;

@@ -4,8 +4,113 @@ use reqwest::{
     header::HeaderMap,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
+
+fn debug_logging_enabled() -> bool {
+    std::env::var("LOG_LEVEL")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .map(|value| {
+            value.split(',').any(|part| {
+                let level = part.rsplit('=').next().unwrap_or(part).trim();
+                level.eq_ignore_ascii_case("debug")
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn sensitive_key(value: &str) -> bool {
+    let key: String = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.contains("token")
+        || key.contains("authorization")
+        || key.contains("cookie")
+        || key.contains("signature")
+        || key == "sig"
+        || key.contains("policy")
+        || key == "key"
+        || key.contains("secret")
+        || key.contains("credential")
+        || key.contains("session")
+        || key == "jwt"
+        || key == "keypairid"
+}
+
+fn redact_debug_string(value: &str) -> String {
+    if value.to_ascii_lowercase().starts_with("bearer ") {
+        return "Bearer [REDACTED]".to_string();
+    }
+    if let Ok(mut url) = Url::parse(value) {
+        if !url.username().is_empty() || url.password().is_some() {
+            let _ = url.set_username("[REDACTED]");
+            let _ = url.set_password(Some("[REDACTED]"));
+        }
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(key, value)| {
+                (
+                    key.to_string(),
+                    if sensitive_key(&key) {
+                        "[REDACTED]".to_string()
+                    } else {
+                        value.to_string()
+                    },
+                )
+            })
+            .collect();
+        if !pairs.is_empty() {
+            url.set_query(None);
+            url.query_pairs_mut().extend_pairs(pairs);
+        }
+        return url.to_string();
+    }
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() == 3
+        && parts.iter().all(|part| {
+            part.len() >= 8
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        })
+    {
+        return "[REDACTED_JWT]".to_string();
+    }
+    value.to_string()
+}
+
+fn redact_debug_payload(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        if sensitive_key(key) {
+                            Value::String("[REDACTED]".to_string())
+                        } else {
+                            redact_debug_payload(value)
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(redact_debug_payload).collect()),
+        Value::String(value) => Value::String(redact_debug_string(value)),
+        _ => value.clone(),
+    }
+}
+
+fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
 
 /// WeFeed-Short API client.
 ///
@@ -355,12 +460,38 @@ impl WeFeedShortClient {
             season,
             episode,
         );
-        self.auth_client
+        let started = Instant::now();
+        let response = self
+            .auth_client
             .get(&format!(
                 "/wefeed-mobile-bff/subject-api/play-info/v2?{query}"
             ))
-            .await
-            .map_err(|error| WeFeedShortError::Network(error.to_string()))
+            .await;
+        if debug_logging_enabled() {
+            match &response {
+                Ok(payload) => {
+                    let redacted = redact_debug_payload(payload);
+                    let serialized = serde_json::to_string(&redacted)
+                        .unwrap_or_else(|_| "[unserializable]".to_string());
+                    eprintln!(
+                        "[DEBUG] wefeed play-info/v2 subject_id={} season={} episode={} elapsed_ms={} raw_payload_redacted_first_2k={}",
+                        subject_id,
+                        season,
+                        episode,
+                        started.elapsed().as_millis(),
+                        truncate_utf8(&serialized, 2048),
+                    );
+                }
+                Err(_) => eprintln!(
+                    "[DEBUG] wefeed play-info/v2 subject_id={} season={} episode={} elapsed_ms={} outcome=error",
+                    subject_id,
+                    season,
+                    episode,
+                    started.elapsed().as_millis(),
+                ),
+            }
+        }
+        response.map_err(|error| WeFeedShortError::Network(error.to_string()))
     }
 
     /// GET /wefeed-short-bff/subject-api/resource-position
@@ -452,5 +583,30 @@ mod tests {
                 .map(|(_, value)| value.into_owned()),
             Some("title id/1".to_string())
         );
+    }
+
+    #[test]
+    fn test_debug_payload_redacts_tokens_and_signed_url_parameters() {
+        let payload = json!({
+            "accessToken": "private-token-value",
+            "data": {
+                "url": "https://cdn.example/video.m3u8?token=stream-secret&signature=sig-secret&quality=1080p"
+            }
+        });
+        let redacted = redact_debug_payload(&payload);
+        let text = serde_json::to_string(&redacted).unwrap();
+        assert!(!text.contains("private-token-value"));
+        assert!(!text.contains("stream-secret"));
+        assert!(!text.contains("sig-secret"));
+        assert!(text.contains("[REDACTED]"));
+        assert!(text.contains("quality=1080p"));
+    }
+
+    #[test]
+    fn test_debug_payload_truncation_preserves_utf8_and_stays_within_byte_cap() {
+        let payload = "💡".repeat(600);
+        let truncated = truncate_utf8(&payload, 2048);
+        assert!(truncated.len() <= 2048);
+        assert_eq!(truncated.chars().count(), 512);
     }
 }

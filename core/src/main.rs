@@ -18,7 +18,19 @@ use moviebox_tui::{
     service::MovieBoxService,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+
+fn debug_logging_enabled() -> bool {
+    std::env::var("LOG_LEVEL")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .map(|value| {
+            value.split(',').any(|part| {
+                let level = part.rsplit('=').next().unwrap_or(part).trim();
+                level.eq_ignore_ascii_case("debug")
+            })
+        })
+        .unwrap_or(false)
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -299,7 +311,21 @@ async fn provider_releases(
     is_series: bool,
 ) -> Result<Vec<Release>, ProviderError> {
     if provider == ProviderKind::MovieBox && subject_id.starts_with("wefeedshort~") {
-        return service.wefeed_episode_streams(subject_id, season, episode).await;
+        let started = Instant::now();
+        let result = service
+            .wefeed_episode_streams(subject_id, season, episode)
+            .await;
+        if debug_logging_enabled() {
+            eprintln!(
+                "[DEBUG] wefeed_episode_streams subject_id={} season={} episode={} elapsed_ms={} outcome={}",
+                subject_id,
+                season,
+                episode,
+                started.elapsed().as_millis(),
+                if result.is_ok() { "ok" } else { "error" },
+            );
+        }
+        return result;
     }
 
     match provider {
