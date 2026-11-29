@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Readable } from 'node:stream';
 
 const API = 'https://api.audius.co/v1';
 const APP_NAME = process.env.AUDIUS_APP_NAME || 'freeheart';
@@ -8,11 +9,12 @@ const Query = z.string().trim().min(1).max(100);
 async function audius(path, query = {}) {
   const url = new URL(API + path);
   url.searchParams.set('app_name', APP_NAME);
-  if (API_KEY) url.searchParams.set('api_key', API_KEY);
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
   }
-  const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  const headers = { accept: 'application/json' };
+  if (API_KEY) headers['x-api-key'] = API_KEY;
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw Object.assign(new Error('Music provider is temporarily unavailable'), { status: response.status });
   const payload = await response.json();
   if (payload?.error) throw new Error('Music provider rejected the request');
@@ -62,8 +64,19 @@ export function registerMusicRoutes(app) {
     if (!id.success) return reply.code(400).send({ error: 'bad_request', message: 'Invalid track identifier.' });
     const target = new URL(API + '/tracks/' + encodeURIComponent(id.data) + '/stream');
     target.searchParams.set('app_name', APP_NAME);
-    if (API_KEY) target.searchParams.set('api_key', API_KEY);
-    reply.header('cache-control', 'no-store');
-    return reply.redirect(target.toString(), 302);
+    const headers = { accept: 'audio/mpeg,audio/*;q=0.9,*/*;q=0.8' };
+    if (API_KEY) headers['x-api-key'] = API_KEY;
+    if (req.headers.range) headers.range = req.headers.range;
+    let upstream;
+    try { upstream = await fetch(target, { headers, signal: AbortSignal.timeout(30000) }); }
+    catch { return reply.code(502).send({ error: 'music_stream_unavailable', message: 'The music stream could not be reached.' }); }
+    if (!upstream.ok || !upstream.body) return reply.code(upstream.status === 404 ? 404 : 502).send({ error: 'music_stream_unavailable', message: 'This track is not currently playable.' });
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+      const value = upstream.headers.get(name);
+      if (value) reply.header(name, value);
+    }
+    reply.header('cache-control', 'private, no-store');
+    reply.header('x-content-type-options', 'nosniff');
+    return reply.code(upstream.status).send(Readable.fromWeb(upstream.body));
   });
 }
