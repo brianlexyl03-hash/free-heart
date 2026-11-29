@@ -24,7 +24,7 @@ The server uses the fixed Audius API origin and validates query and track identi
 - `AUDIUS_APP_NAME` (optional; defaults to `freeheart`)
 - `AUDIUS_API_KEY` (optional; server-side only)
 
-No API key is embedded in frontend JavaScript. If Audius changes API access requirements, configure the key in the hosting environment and redeploy.
+The API key is sent only as a server-side `x-api-key` header and is never embedded in frontend JavaScript. A free Audius developer API key is recommended for current API access and higher rate limits; configure it in the hosting environment and redeploy.
 
 ## Data and rights
 
