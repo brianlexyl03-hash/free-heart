@@ -35,6 +35,7 @@ function safeStation(item) {
     favicon: /^https:\/\//i.test(item.favicon || '') ? item.favicon : null,
     country: String(item.country || ''),
     language: String(item.language || ''),
+    tags: String(item.tags || '').slice(0, 200),
     codec: String(item.codec || ''),
     bitrate: Number(item.bitrate || 0),
     homepage: /^https:\/\//i.test(item.homepage || '') ? item.homepage : null,
