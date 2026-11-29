@@ -53,7 +53,9 @@ async function extendAutoplay() {
   const t = current();
   const query = state.station?.query || t?.genre || t?.artist || 'independent music';
   try {
-    const response = await fetch('/api/music/search?q=' + encodeURIComponent(query) + '&offset=' + encodeURIComponent(state.queue.length));
+    const params = new URLSearchParams({ q: query, offset: String(state.queue.length) });
+    if (state.station?.mood) params.set('mood', state.station.mood);
+    const response = await fetch('/api/music/search?' + params.toString());
     const data = await response.json();
     if (!response.ok) return false;
     const known = new Set(state.queue.map(x => x.id));
@@ -180,14 +182,14 @@ export async function musicPage(){
  await load('/api/music/trending');
 }
 const MOODS = [
- {name:'Feel Good',tag:'bright, feel good pop and dance',query:'feel good pop dance',desc:'Sunshine, hooks, and good energy.'},
- {name:'Late Night',tag:'late night r&b and soul',query:'late night rnb soul',desc:'Smooth R&B, soul, and after-hours sounds.'},
- {name:'Energy Boost',tag:'high energy dance and electronic',query:'high energy dance electronic',desc:'Fast beats for the next level.'},
- {name:'Focus Mode',tag:'instrumental chill focus',query:'instrumental chill focus',desc:'Low-distraction sounds for deep work.'},
- {name:'Heartbreak',tag:'slow emotional soul',query:'sad soul heartbreak',desc:'For the songs that understand.'},
- {name:'Afrobeats',tag:'afrobeats amapiano',query:'afrobeats amapiano',desc:'Afrobeats, amapiano, and fresh rhythms.'},
- {name:'Hip-Hop',tag:'hip hop rap',query:'hip hop rap',desc:'Bars, beats, and new voices.'},
- {name:'Throwbacks',tag:'classic hits old school',query:'classic hits old school',desc:'The songs that take you back.'}
+ {name:'Feel Good',tag:'bright, feel good pop and dance',query:'feel good pop dance',mood:'Upbeat',desc:'Sunshine, hooks, and good energy.'},
+ {name:'Late Night',tag:'late night r&b and soul',query:'late night rnb soul',mood:'Cool',desc:'Smooth R&B, soul, and after-hours sounds.'},
+ {name:'Energy Boost',tag:'high energy dance and electronic',query:'high energy dance electronic',mood:'Energizing',desc:'Fast beats for the next level.'},
+ {name:'Focus Mode',tag:'instrumental chill focus',query:'instrumental chill focus',mood:'Peaceful',desc:'Low-distraction sounds for deep work.'},
+ {name:'Heartbreak',tag:'slow emotional soul',query:'sad soul heartbreak',mood:'Melancholy',desc:'For the songs that understand.'},
+ {name:'Afrobeats',tag:'afrobeats amapiano',query:'afrobeats amapiano',mood:'Upbeat',desc:'Afrobeats, amapiano, and fresh rhythms.'},
+ {name:'Hip-Hop',tag:'hip hop rap',query:'hip hop rap',mood:'Gritty',desc:'Bars, beats, and new voices.'},
+ {name:'Throwbacks',tag:'classic hits old school',query:'classic hits old school',mood:'Sentimental',desc:'The songs that take you back.'}
 ];
 function announceStation(station){
  if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window))return;
@@ -198,7 +200,7 @@ async function startMoodStation(station){
  if(root)root.innerHTML='<div class="loading compact"><i></i>Finding your station…</div>';
  state.station=station;
  try{
-  const r=await fetch('/api/music/search?q='+encodeURIComponent(station.query));const d=await r.json();if(!r.ok)throw new Error(d.message||'Station unavailable');
+  const params=new URLSearchParams({q:station.query});if(station.mood)params.set('mood',station.mood);const r=await fetch('/api/music/search?'+params.toString());const d=await r.json();if(!r.ok)throw new Error(d.message||'Station unavailable');
   const tracks=(d.results||[]).filter(t=>!prefs.disliked.includes(t.id));
   if(!tracks.length)throw new Error('No tracks were returned for this station yet.');
   state.queue=tracks;state.index=-1;state.liveStation=null;state.autoplay=true;playAt(0);announceStation(station);
