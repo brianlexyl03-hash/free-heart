@@ -16,6 +16,7 @@ import { searchArchive, getArchiveTitle, resolveArchive } from './archive-org.js
 import { searchOpenMedia, getOpenMediaTitle, resolveOpenMedia, isOpenMediaId } from './open-media-sources.js';
 import { registerLiveScores } from './live-scores.js';
 import { registerMusicRoutes } from './music.js';
+import { registerRadioRoutes } from './radio.js';
 import { registerLiveAlerts, startLiveAlerts } from './live-alerts.js';
 import { parseLiveChannelSources, getLiveChannelPlayback } from './live-video-sources.js';
 import { hasSubscription, registerPushRoutes, sendToEndpoint, sendToEndpoints } from './push-notifications.js';
@@ -51,6 +52,7 @@ await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
 
 registerPushRoutes(app);
 registerMusicRoutes(app);
+registerRadioRoutes(app);
 registerLiveScores(app);
 registerLiveAlerts(app, { hasSubscription });
 startLiveAlerts({ sendTo: sendToEndpoint, sendMany: sendToEndpoints, log: app.log });
@@ -973,7 +975,7 @@ app.get('/api/clip/:token', { config: { rateLimit: { max: 20, timeWindow: '1 min
   reply.header('content-type', 'video/mp4'); reply.header('content-disposition', 'attachment; filename="clip.mp4"'); reply.header('cache-control', 'no-store');
   return reply.send(ff.stdout);
 });
-const NEWS_FEEDS = { football: 'football', 'premier-league': 'premier-league', 'champions-league': 'champions-league', european: 'european', womens: 'womens' };
+const NEWS_FEEDS = { football: 'football', 'premier-league': 'premier-league', 'champions-league': 'champions-league', european: 'european', womens: 'womens', world: 'world', business: 'business', technology: 'technology', science: 'science', entertainment: 'entertainment' };
 async function footballNews(feed) { return getNews({ category: NEWS_FEEDS[feed] ? feed : 'football', limit: 40 }); }
 function newsStatusLabel(item) { return item.verification === 'official' ? 'Official source' : item.verification === 'corroborated' ? `${item.corroborationCount} sources` : 'Reported · awaiting corroboration'; }
 function newsCard(item) {
@@ -981,6 +983,19 @@ function newsCard(item) {
 }
 app.get('/api/football-news', async (req, reply) => {
   try { return await footballNews(String(req.query?.feed || 'football')); } catch { return reply.code(502).send({ error: 'news_unavailable', message: 'News sources are unavailable right now. Try again shortly.' }); }
+});
+app.get('/api/audio/news', async (req, reply) => {
+  const allowed = ['world', 'business', 'technology', 'science', 'entertainment', 'football'];
+  const requested = String(req.query?.category || 'all');
+  const categories = requested === 'all' ? allowed : allowed.includes(requested) ? [requested] : null;
+  if (!categories) return reply.code(400).send({ error: 'bad_request', message: 'Choose a supported news category.' });
+  try {
+    const groups = await Promise.all(categories.map((category) => getNews({ category, limit: 18 })));
+    const byId = new Map();
+    for (const group of groups) for (const item of group.items) byId.set(item.id, item);
+    const items = [...byId.values()].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 60);
+    return { feed: requested, updatedAt: new Date().toISOString(), sources: [...new Set(groups.map((group) => group.source).filter(Boolean))].join(', '), items };
+  } catch { return reply.code(502).send({ error: 'news_unavailable', message: 'The news desk could not refresh its sources right now.' }); }
 });
 app.get('/news/item/:id', async (req, reply) => {
   const item = getNewsArticle(req.params.id);
