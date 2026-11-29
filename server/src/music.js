@@ -41,7 +41,8 @@ export function registerMusicRoutes(app) {
     const query = Query.safeParse(req.query?.q);
     if (!query.success) return reply.code(400).send({ error: 'bad_request', message: 'Enter a song, artist, or album name.' });
     try {
-      const data = await audius('/tracks/search', { query: query.data, limit: 30 });
+      const offset = z.coerce.number().int().min(0).max(10000).catch(0).parse(req.query?.offset);
+      const data = await audius('/tracks/search', { query: query.data, limit: 30, offset });
       return { provider: 'Audius', results: (Array.isArray(data) ? data : []).map(track).filter(Boolean) };
     } catch (error) {
       req.log.warn({ status: error.status || 0 }, 'Music search provider unavailable');
