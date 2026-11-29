@@ -46,10 +46,14 @@ export function registerRadioRoutes(app) {
     const q = Query.safeParse(req.query?.q);
     if (!q.success) return reply.code(400).send({ error: 'bad_request', message: 'Enter a station name or genre.' });
     const limit = Math.min(40, Math.max(1, Number(req.query?.limit) || 24));
-    const params = new URLSearchParams({ name: q.data, hidebroken: 'true', order: 'clickcount', reverse: 'true', limit: String(limit) });
+    const common = { hidebroken: 'true', order: 'clickcount', reverse: 'true', limit: String(limit) };
     try {
-      const items = await radioRequest('/json/stations/search?' + params.toString());
-      return { provider: 'Radio Browser', stations: (Array.isArray(items) ? items : []).map(safeStation).filter(Boolean) };
+      const [byName, byTag] = await Promise.all([
+        radioRequest('/json/stations/search?' + new URLSearchParams({ ...common, name: q.data }).toString()),
+        radioRequest('/json/stations/search?' + new URLSearchParams({ ...common, tag: q.data }).toString()),
+      ]);
+      const unique = new Map([...(Array.isArray(byName) ? byName : []), ...(Array.isArray(byTag) ? byTag : [])].map((item) => [item.stationuuid, item]));
+      return { provider: 'Radio Browser', stations: [...unique.values()].map(safeStation).filter(Boolean).slice(0, limit) };
     } catch (error) {
       req.log.warn({ message: error.message }, 'Radio Browser lookup unavailable');
       return reply.code(503).send({ error: 'radio_unavailable', message: 'The live radio directory is temporarily unavailable.' });
