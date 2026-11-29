@@ -25,7 +25,7 @@ function safeStation(item) {
   let streamUrl;
   try {
     const url = new URL(item.url_resolved || item.url);
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
     streamUrl = url.href;
   } catch { return null; }
   return {
