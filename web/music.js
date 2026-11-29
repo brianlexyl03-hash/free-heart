@@ -113,7 +113,7 @@ bar.addEventListener('click',e=>{
 });
 bar.querySelector('.music-bar-seek').addEventListener('input',e=>{if(audio.duration && Number.isFinite(audio.duration))audio.currentTime=audio.duration*(Number(e.target.value)/1000);});
 function liked(id){return library.liked.some(x=>x.id===id);}
-function toggleLike(t){library.liked=liked(t.id)?library.liked.filter(x=>x.id!==t.id):[t,...library.liked].slice(0,500);save(library);renderRows();renderLibraryIfVisible();}
+function toggleLike(t){prefs.thumbs[t.id]='up';savePrefs(prefs);library.liked=liked(t.id)?library.liked.filter(x=>x.id!==t.id):[t,...library.liked].slice(0,500);save(library);renderRows();renderLibraryIfVisible();}
 function thumbDown(t) {
   if (!t) return;
   prefs.disliked = [...new Set([...prefs.disliked, t.id])].slice(-500);
@@ -131,6 +131,7 @@ function bindRows(root,list) {
  root.querySelectorAll('[data-play-next]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.playNext);if(t)playNext(t);}));
  root.querySelectorAll('[data-queue]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.queue);if(t)addToQueue(t);}));
  root.querySelectorAll('[data-like]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.like);if(t)toggleLike(t);}));
+ root.querySelectorAll('[data-dislike]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.dislike);if(t)thumbDown(t);}));
  root.querySelectorAll('[data-add]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.add);if(t)addToPlaylist(t);}));
 }
 function renderRows(){
