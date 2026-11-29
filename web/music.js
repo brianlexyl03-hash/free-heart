@@ -53,7 +53,7 @@ async function extendAutoplay() {
   const t = current();
   const query = state.station?.query || t?.genre || t?.artist || 'independent music';
   try {
-    const response = await fetch('/api/music/search?q=' + encodeURIComponent(query));
+    const response = await fetch('/api/music/search?q=' + encodeURIComponent(query) + '&offset=' + encodeURIComponent(state.queue.length));
     const data = await response.json();
     if (!response.ok) return false;
     const known = new Set(state.queue.map(x => x.id));
@@ -182,6 +182,10 @@ const MOODS = [
  {name:'Hip-Hop',tag:'hip hop rap',query:'hip hop rap',desc:'Bars, beats, and new voices.'},
  {name:'Throwbacks',tag:'classic hits old school',query:'classic hits old school',desc:'The songs that take you back.'}
 ];
+function announceStation(station){
+ if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window))return;
+ try{window.speechSynthesis.cancel();const voice=new SpeechSynthesisUtterance('This is Free Heart Radio. You are tuned in to '+station.name+'. Get comfortable. Here are some great sounds picked for your mood.');voice.rate=1.02;voice.volume=.88;window.speechSynthesis.speak(voice);}catch{}
+}
 async function startMoodStation(station){
  const root=document.getElementById('radio-track-results');
  if(root)root.innerHTML='<div class="loading compact"><i></i>Finding your station…</div>';
@@ -190,7 +194,7 @@ async function startMoodStation(station){
   const r=await fetch('/api/music/search?q='+encodeURIComponent(station.query));const d=await r.json();if(!r.ok)throw new Error(d.message||'Station unavailable');
   const tracks=(d.results||[]).filter(t=>!prefs.disliked.includes(t.id));
   if(!tracks.length)throw new Error('No tracks were returned for this station yet.');
-  state.queue=tracks;state.index=-1;state.liveStation=null;state.autoplay=true;playAt(0);
+  state.queue=tracks;state.index=-1;state.liveStation=null;state.autoplay=true;playAt(0);announceStation(station);
   if(root)root.innerHTML='<div class="radio-onair"><span class="radio-live-dot"></span><b>ON AIR · '+esc(station.name)+'</b><p>'+esc(station.desc)+'</p><small>Thumbs up or down tracks to shape this station. Autoplay keeps discovering similar music.</small></div>'+tracks.slice(0,12).map(row).join('');
   if(root)bindRows(root,tracks);
   document.getElementById('radio-now')?.scrollIntoView({behavior:'smooth',block:'nearest'});
