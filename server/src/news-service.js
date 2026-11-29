@@ -47,7 +47,6 @@ const DEFAULT_FEEDS = [
   { name: 'France 24 Football', url: 'https://www.france24.com/en/tag/football/rss', category: 'football', official: false },
   { name: 'RFI Football', url: 'https://www.rfi.fr/en/tag/football/rss', category: 'football', official: false },
   { name: 'BBC News', url: 'https://feeds.bbci.co.uk/news/world/rss.xml', category: 'world', official: false },
-  { name: 'Al Jazeera English', url: 'https://www.aljazeera.com/xml/rss/all.xml', category: 'world', official: false },
   { name: 'NPR World', url: 'https://feeds.npr.org/1004/rss.xml', category: 'world', official: false },
   { name: 'BBC Business', url: 'https://feeds.bbci.co.uk/news/business/rss.xml', category: 'business', official: false },
   { name: 'NPR Business', url: 'https://feeds.npr.org/1006/rss.xml', category: 'business', official: false },
