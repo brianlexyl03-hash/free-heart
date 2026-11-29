@@ -218,6 +218,9 @@ function playLiveStation(s){
  const root=document.getElementById('radio-track-results');if(root)root.innerHTML='<div class="radio-onair"><span class="radio-live-dot"></span><b>LIVE · '+esc(s.name)+'</b><p>'+esc(s.country||'Internet radio')+' · '+esc(s.codec||'Stream')+'</p></div>';
 }
 let podcastItems=[];
+let podcastFeed=[];
+let podcastSeen=new Set();
+let podcastPending=[];
 let podcastIndex=0;
 let podcastTimer=null;
 let podcastAuto=false;
@@ -229,7 +232,7 @@ function speakCurrent(){
  const verification=item.verification==='official'?'from an official source':item.verification==='corroborated'?'corroborated by multiple publishers':'reported by '+item.source+' and not yet independently corroborated';
  const script=item.title+'. '+(item.summary||'No additional summary was supplied by the publisher.')+' '+verification+'. Published '+new Date(item.publishedAt).toLocaleString()+'.';
  const u=new SpeechSynthesisUtterance(script);u.rate=1.02;u.pitch=1;u.volume=1;if(podcastVoice)u.voice=podcastVoice;
- u.onend=()=>{if(!podcastPlaying)return;podcastIndex++;if(podcastIndex<podcastItems.length)speakCurrent();else{podcastPlaying=false;paintPodcastStatus('Briefing finished. Refresh for the latest reports.');}};
+ u.onend=()=>{if(!podcastPlaying)return;podcastIndex++;if(podcastIndex<podcastItems.length){speakCurrent();return;}if(podcastPending.length){podcastItems=podcastPending.splice(0);podcastIndex=0;speakCurrent();return;}podcastPlaying=false;paintPodcastStatus('Briefing finished. Refresh for the latest reports.');};
  u.onerror=()=>{podcastPlaying=false;paintPodcastStatus('Speech playback stopped. Try another voice.');};
  window.speechSynthesis.speak(u);paintPodcastStatus('Speaking story '+(podcastIndex+1)+' of '+podcastItems.length+': '+item.title);
 }
@@ -238,14 +241,14 @@ async function refreshPodcast({announce=false}={}){
  const root=document.getElementById('podcast-news');if(root&&!announce)root.innerHTML='<div class="loading compact"><i></i>Checking trusted news feeds…</div>';
  try{
   const r=await fetch('/api/audio/news?category=all');const d=await r.json();if(!r.ok)throw new Error(d.message||'News feeds unavailable');
-  const fresh=d.items||[];const oldIds=new Set(podcastItems.map(x=>x.id));const added=fresh.filter(x=>!oldIds.has(x.id));
-  podcastItems=fresh;
+  const fresh=d.items||[];const firstLoad=podcastSeen.size===0;const added=fresh.filter(x=>!podcastSeen.has(x.id));for(const item of fresh)podcastSeen.add(item.id);podcastFeed=fresh;
   if(root)root.innerHTML='<div class="podcast-update-line">Last checked '+esc(new Date(d.updatedAt).toLocaleString())+' · '+esc(d.sources||'Configured RSS sources')+'</div>'+fresh.map((x,i)=>'<article class="podcast-story"><span class="eyebrow">'+esc(x.category)+' · '+esc(x.verification||'reported')+'</span><b>'+esc(x.title)+'</b><p>'+esc(x.summary||'No summary supplied.')+'</p><small>'+esc(x.source)+' · '+esc(new Date(x.publishedAt).toLocaleString())+'</small><a href="/news/item/'+encodeURIComponent(x.id)+'" target="_blank" rel="noopener">Read source links ↗</a></article>').join('')||'<p class="music-muted">No news items are available right now.</p>';
-  if(announce&&podcastAuto&&added.length&&podcastPlaying===false){podcastItems=added;podcastIndex=0;podcastPlaying=true;window.speechSynthesis?.cancel();speakCurrent();}
+  if(announce&&podcastAuto&&!firstLoad&&added.length){if(podcastPlaying)podcastPending.push(...added);else{podcastItems=added;podcastIndex=0;podcastPlaying=true;window.speechSynthesis?.cancel();speakCurrent();}}
   paintPodcastStatus('Ready · '+fresh.length+' stories checked.');return d;
  }catch(e){if(root)root.innerHTML='<div class="notice error">'+esc(e.message)+'</div>';paintPodcastStatus('News update unavailable.');return null;}
 }
 export async function podcastPage(){
+ audio.pause();
  if(podcastTimer){clearInterval(podcastTimer);podcastTimer=null;}
  app.innerHTML=subnav('podcast')+'<section class="podcast-hero"><span class="eyebrow">Free Heart Audio Desk</span><h1>The world, <em>in your ears.</em></h1><p>Free Heart Newsroom turns fresh, attributed reports into a spoken briefing. Every story keeps its publisher, timestamp, and verification status.</p><div class="podcast-controls"><button class="primary" id="podcast-play">▶ Play briefing</button><button class="secondary" id="podcast-stop">Stop voice</button><label><input type="checkbox" id="podcast-auto"> Auto-read new reports</label><select id="podcast-voice" aria-label="Narrator voice"><option value="">Default device voice</option></select></div><p id="podcast-status" class="podcast-status">Checking news feeds…</p><p class="podcast-disclaimer">Updates are checked periodically, not second-by-second. Spoken playback uses your device’s built-in text-to-speech voice; background playback depends on browser and Android power settings.</p></section><section id="podcast-news" class="podcast-news"></section>';
  if(!speechSupported()){document.getElementById('podcast-status').textContent='This browser does not expose speech synthesis. You can still read the sourced briefing below.';document.getElementById('podcast-play').disabled=true;}
@@ -253,7 +256,7 @@ export async function podcastPage(){
  function loadVoices(){if(!speechSupported())return;const voices=window.speechSynthesis.getVoices();voiceSelect.innerHTML='<option value="">Default device voice</option>'+voices.map((v,i)=>'<option value="'+i+'">'+esc(v.name)+' · '+esc(v.lang)+'</option>').join('');}
  if(speechSupported()){loadVoices();window.speechSynthesis.onvoiceschanged=loadVoices;}
  voiceSelect.addEventListener('change',()=>{const voices=window.speechSynthesis.getVoices();podcastVoice=voiceSelect.value===''?null:voices[Number(voiceSelect.value)]||null;});
- document.getElementById('podcast-play').addEventListener('click',()=>{if(!speechSupported()||!podcastItems.length)return;window.speechSynthesis.cancel();podcastIndex=0;podcastPlaying=true;speakCurrent();});
+ document.getElementById('podcast-play').addEventListener('click',()=>{if(!speechSupported()||!podcastFeed.length)return;window.speechSynthesis.cancel();podcastItems=podcastFeed.slice();podcastPending=[];podcastIndex=0;podcastPlaying=true;speakCurrent();});
  document.getElementById('podcast-stop').addEventListener('click',()=>{podcastPlaying=false;if(speechSupported())window.speechSynthesis.cancel();paintPodcastStatus('Voice stopped.');});
  document.getElementById('podcast-auto').addEventListener('change',e=>{podcastAuto=e.target.checked;if(podcastTimer)clearInterval(podcastTimer);podcastTimer=podcastAuto?setInterval(()=>{if(location.hash.includes('/podcast'))refreshPodcast({announce:true});else{clearInterval(podcastTimer);podcastTimer=null;}},60000):null;});
  await refreshPodcast();
