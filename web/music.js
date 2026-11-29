@@ -57,7 +57,12 @@ async function extendAutoplay() {
     const data = await response.json();
     if (!response.ok) return false;
     const known = new Set(state.queue.map(x => x.id));
-    const fresh = (data.results || []).filter(x => !known.has(x.id) && !prefs.disliked.includes(x.id));
+    let fresh = (data.results || []).filter(x => !known.has(x.id) && !prefs.disliked.includes(x.id));
+    if (!fresh.length) {
+      const fallback = await fetch('/api/music/trending');
+      const trending = await fallback.json();
+      if (fallback.ok) fresh = (trending.results || []).filter(x => !known.has(x.id) && !prefs.disliked.includes(x.id));
+    }
     if (!fresh.length) return false;
     state.queue.push(...fresh);
     return true;
