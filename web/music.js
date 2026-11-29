@@ -96,7 +96,9 @@ function addToQueue(t) {
 function playNext(t) {
   if (!t?.id) return;
   if (!state.queue.length || state.index < 0) { state.queue = [t]; playAt(0); return; }
-  state.queue = state.queue.filter((x,i) => x.id !== t.id || i === state.index);
+  const existing = state.queue.findIndex(x => x.id === t.id);
+  if (existing === state.index) return;
+  if (existing >= 0) { state.queue.splice(existing, 1); if (existing < state.index) state.index--; }
   state.queue.splice(state.index + 1, 0, t);
   renderQueue();
 }
@@ -134,7 +136,7 @@ function row(t,i){
 }
 function bindRows(root,list) {
  if(!root)return;
- root.querySelectorAll('[data-play]').forEach(b=>b.addEventListener('click',()=>{state.queue=list.slice();state.index=-1;state.station=null;playAt(Number(b.dataset.play));}));
+ root.querySelectorAll('[data-play]').forEach(b=>b.addEventListener('click',()=>{state.queue=list.slice();state.index=-1;if(!location.hash.startsWith('#/radio'))state.station=null;playAt(Number(b.dataset.play));}));
  root.querySelectorAll('[data-play-next]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.playNext);if(t)playNext(t);}));
  root.querySelectorAll('[data-queue]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.queue);if(t)addToQueue(t);}));
  root.querySelectorAll('[data-like]').forEach(b=>b.addEventListener('click',()=>{const t=list.find(x=>x.id===b.dataset.like);if(t)toggleLike(t);}));
