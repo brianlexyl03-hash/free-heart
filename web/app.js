@@ -1,5 +1,6 @@
 import { mountPlayer } from './player.js';
 import { mountClipEditor } from './clipper.js';
+import { musicPage } from './music.js';
 import { ABR_CONFIG, networkProfile, capLadder, capQuality, newAbrState, updateEstimate, chooseNext, logLevelSwitched } from './abr.js';
 import { info as matureInfo, confirmAccess, getMode, setMode, flag, unflag, markConfirmed } from './maturity.js';
 const app = document.getElementById('app');
@@ -1080,6 +1081,7 @@ function route() {
   const [segment, rawTail = ''] = location.hash.replace(/^#\//, '').split('/');
   if (segment === 'title') return titlePage(decodeURIComponent(rawTail));
   if (segment === 'live') return; // web/live.js owns the Live Match Center route
+  if (segment === 'music') return musicPage();
   if (segment === 'news') return newsPage(rawTail ? decodeURIComponent(rawTail) : '');
   if (segment === 'watch') { const [rawId, query] = rawTail.split('?'); return watchPage(decodeURIComponent(rawId), new URLSearchParams(query).get('ep')); }
   if (segment === 'downloads') return downloadsPage();
