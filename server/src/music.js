@@ -5,6 +5,7 @@ const API = 'https://api.audius.co/v1';
 const APP_NAME = process.env.AUDIUS_APP_NAME || 'freeheart';
 const API_KEY = String(process.env.AUDIUS_API_KEY || '').trim();
 const Query = z.string().trim().min(1).max(100);
+const Mood = z.enum(['Peaceful','Romantic','Sentimental','Tender','Easygoing','Yearning','Sophisticated','Sensual','Cool','Gritty','Melancholy','Serious','Brooding','Fiery','Defiant','Aggressive','Rowdy','Excited','Energizing','Empowering','Stirring','Upbeat','Other']);
 
 async function audius(path, query = {}) {
   const url = new URL(API + path);
@@ -42,7 +43,9 @@ export function registerMusicRoutes(app) {
     if (!query.success) return reply.code(400).send({ error: 'bad_request', message: 'Enter a song, artist, or album name.' });
     try {
       const offset = z.coerce.number().int().min(0).max(10000).catch(0).parse(req.query?.offset);
-      const data = await audius('/tracks/search', { query: query.data, limit: 30, offset });
+      const mood = req.query?.mood ? Mood.safeParse(req.query.mood) : null;
+      if (mood && !mood.success) return reply.code(400).send({ error: 'bad_request', message: 'Unsupported music mood.' });
+      const data = await audius('/tracks/search', { query: query.data, limit: 30, offset, mood: mood?.data });
       return { provider: 'Audius', results: (Array.isArray(data) ? data : []).map(track).filter(Boolean) };
     } catch (error) {
       req.log.warn({ status: error.status || 0 }, 'Music search provider unavailable');
