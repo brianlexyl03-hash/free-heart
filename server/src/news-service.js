@@ -46,6 +46,17 @@ const DEFAULT_FEEDS = [
   { name: 'Al Jazeera Sport', url: 'https://www.aljazeera.com/xml/rss/all.xml', category: 'football', official: false },
   { name: 'France 24 Football', url: 'https://www.france24.com/en/tag/football/rss', category: 'football', official: false },
   { name: 'RFI Football', url: 'https://www.rfi.fr/en/tag/football/rss', category: 'football', official: false },
+  { name: 'BBC News', url: 'https://feeds.bbci.co.uk/news/world/rss.xml', category: 'world', official: false },
+  { name: 'Al Jazeera English', url: 'https://www.aljazeera.com/xml/rss/all.xml', category: 'world', official: false },
+  { name: 'NPR World', url: 'https://feeds.npr.org/1004/rss.xml', category: 'world', official: false },
+  { name: 'BBC Business', url: 'https://feeds.bbci.co.uk/news/business/rss.xml', category: 'business', official: false },
+  { name: 'NPR Business', url: 'https://feeds.npr.org/1006/rss.xml', category: 'business', official: false },
+  { name: 'BBC Technology', url: 'https://feeds.bbci.co.uk/news/technology/rss.xml', category: 'technology', official: false },
+  { name: 'NPR Technology', url: 'https://feeds.npr.org/1019/rss.xml', category: 'technology', official: false },
+  { name: 'BBC Science and Environment', url: 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml', category: 'science', official: false },
+  { name: 'NPR Science', url: 'https://feeds.npr.org/1007/rss.xml', category: 'science', official: false },
+  { name: 'BBC Entertainment and Arts', url: 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml', category: 'entertainment', official: false },
+  { name: 'NPR Arts and Life', url: 'https://feeds.npr.org/1008/rss.xml', category: 'entertainment', official: false },
 ];
 
 function configuredFeeds() {
@@ -189,7 +200,7 @@ export function getNewsSitemapItems() {
 export function newsIdForLink(link) { return sourceId(link); }
 
 export function startNewsRefresh({ log = console } = {}) {
-  const categories = ['football', 'premier-league', 'champions-league', 'european', 'womens'];
+  const categories = ['football', 'premier-league', 'champions-league', 'european', 'womens', 'world', 'business', 'technology', 'science', 'entertainment'];
   const refresh = () => Promise.allSettled(categories.map((category) => getNews({ category, limit: 40 }))).then((results) => {
     const failed = results.filter((result) => result.status === 'rejected').length;
     if (failed) log.warn?.(`[news] ${failed} feed group(s) could not be refreshed`);
