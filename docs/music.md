@@ -1,6 +1,6 @@
 # Free Heart Music
 
-Free Heart Music is a separate Audius-backed music feature. It is deliberately isolated from the existing movie/series resolver and playback pipeline.
+Free Heart Music is a separate Audius-backed independent-music feature. It is deliberately isolated from the existing movie/series resolver and playback pipeline. Audius is a real provider, but it is not a universal or major-label catalog; Free Heart does not claim worldwide access to every commercial release.
 
 ## Included
 
@@ -8,7 +8,10 @@ Free Heart Music is a separate Audius-backed music feature. It is deliberately i
 - Discover trending tracks.
 - Stream an individual track through a same-origin redirect endpoint.
 - Persistent mini-player with play/pause, previous/next, seeking, and Media Session controls.
-- Like tracks and save playlists in browser local storage.
+- Like tracks, save playlists, queue tracks, and use shuffle/repeat/autoplay controls.
+- Export a versioned JSON backup and import it as a merge, including local radio feedback.
+- Start a mood station with a preference-aware first pick followed by a freshly shuffled queue; likes, “Not for me,” and manual skips shape later discovery on this browser.
+- Spin into random HTTPS internet-radio streams from around the world; stations heard recently are avoided on this browser when possible.
 - Mobile-responsive Music navigation and page.
 
 ## API
@@ -28,7 +31,9 @@ The API key is sent only as a server-side `x-api-key` header and is never embedd
 
 ## Data and rights
 
-Search results and audio are provided by Audius; Free Heart does not host or re-upload tracks. Catalogue availability, playback permissions, and track access are controlled by Audius and each uploader. The feature does not remove upstream advertising or access restrictions. Playlists and liked songs are stored locally in the current browser profile; they are not synchronized between devices.
+Search results and audio are provided by Audius; Free Heart does not host or re-upload tracks. Catalogue availability, playback permissions, and track access are controlled by Audius and each uploader. The feature does not remove upstream advertising or access restrictions. Playlists, liked songs, and radio feedback are stored locally in the current browser profile; they are not synchronized between accounts or devices. The JSON backup is a manual transfer tool, not account sync: copy the downloaded file to the other device and import it there. Import merges tracks and feedback without replacing the destination library.
+
+Likes give matching artists and genres a modest ranking boost in later recommendations. “Not for me” excludes that track from future station/autoplay discovery. A manual skip is remembered as a softer station signal; natural track completion is not counted as a skip. These preferences remain on this browser unless moved with a backup.
 
 ## Manual smoke test
 
@@ -37,4 +42,7 @@ Search results and audio are provided by Audius; Free Heart does not host or re-
 3. Search for a known artist or track.
 4. Start playback and verify the persistent player remains while navigating to another section.
 5. Like a track, create a playlist, add a track, reload, and confirm the local library remains.
-6. Confirm movie search and playback still work independently.
+6. Export a backup, import it into a clean browser profile, and confirm the library and feedback merge without automatic synchronization.
+7. Confirm movie search and playback still work independently.
+
+Automated tests cover backup parsing, validation, merging, and recommendation ranking without calling a live provider. They do not establish current Audius stream availability or validate a deployed Free Heart instance.

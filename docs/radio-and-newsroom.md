@@ -1,39 +1,43 @@
 # Free Heart Radio and Newsroom
 
-## Music playback
+## Radio: a real dial, not an imaginary DJ
 
-The existing Audius-backed music service is extended with a single persistent browser audio element. The queue supports Play Next, Add to Queue, previous/next, shuffle, repeat, and automatic catalogue discovery when the current queue runs out. Likes and playlists remain local to the current browser profile.
+Radio has two different modes. **Mood Radio** plays independent-music discoveries from Audius; it starts with a random pick among the best-ranked candidates, then shuffles the listening order. Likes, “Not for me,” and skips adjust later recommendations in this browser. This is a lightweight recommendation layer, not a claim to reproduce Pandora's proprietary Music Genome Project.
 
-## Mood stations
+**Live Radio** searches the community-maintained Radio Browser directory. Search requests go through `/api/radio/stations?q=...`; choosing a station calls `/api/radio/stations/:uuid/play` so the directory can count the click. “Surprise me anywhere” asks for a random batch of HTTPS streams marked healthy at 128 kbps or better, prefers stations not recently heard in this browser, and falls back to the least-recently-heard station available in the returned batch. Mood order and the global station dial are intentionally variable; no two taps need land on the same thing.
 
-The Radio page exposes curated starting prompts (Feel Good, Late Night, Energy Boost, Focus, Heartbreak, Afrobeats, Hip-Hop, and Throwbacks). A station starts from an Audius search seed. Its queue excludes tracks the listener has thumbed down on this device. Likes and dislikes are station feedback inputs; this is a lightweight recommendation layer, not a claim to reproduce Pandora's proprietary Music Genome Project.
+Free Heart does not insert scripted station intros, synthetic DJ chatter, or RSS headlines into Radio. It has no original spoken host. Any live voices or programming heard on a selected internet station belong to that broadcaster. The station itself owns and serves its stream; Radio Browser is a directory, not a broadcaster or guarantee of uptime or audible quality.
 
-Station introductions use the device's built-in speech synthesis when available. Music catalogue and streaming availability remain controlled by Audius and each uploader.
+## Music playback and local data
 
-## Live internet radio
+The music player uses one persistent browser audio element. The queue supports Play Next, Add to Queue, previous/next, shuffle, repeat, and automatic catalogue discovery when the current queue runs out. Playback failures show an actionable status in the mini-player.
 
-The live station directory uses the community-maintained Radio Browser API. Search requests go through `/api/radio/stations?q=...`; selecting a station calls `/api/radio/stations/:uuid/play` so Radio Browser can count the listener click. Only HTTPS stream URLs are returned to avoid mixed-content playback failures on the HTTPS Free Heart site. Radio Browser is community operated and provides no uptime guarantee.
+Liked tracks, playlists, and station feedback are stored in the current browser profile. They are not synchronized between accounts or devices. The versioned JSON backup merges on import rather than replacing the destination library; moving data between devices remains a manual export/copy/import process.
 
-## Free Heart Newsroom
+## Music source reality check
 
-The server's existing RSS news service now also fetches world, business, technology, science, entertainment, and football feeds. The normal news refresh cycle checks these groups approximately once per minute. `GET /api/audio/news?category=all` combines the current stories, timestamps, publishers, summaries, and existing reported/corroborated/official labels.
+Track search and playback currently use [Audius](https://docs.audius.org/api/). Audius is a real open independent-music catalog, but it is not a full worldwide major-label catalog and Free Heart does not claim that it is. A broadly familiar full-track service needs a provider-approved integration, credentials, and any required user subscription or commercial license. Spotify's own [Web Playback SDK guide](https://developer.spotify.com/documentation/web-playback-sdk/tutorials/getting-started) says it uses a Spotify Premium account and lists restrictions on commercial streaming apps and broadcasting. [Apple MusicKit](https://developer.apple.com/musickit/) supports catalog playback after a user authorizes an Apple Music account and requires developer tokens. Jamendo offers a large independent catalog, but its [API terms](https://devportal.jamendo.com/api_terms_of_use) restrict free API use to non-commercial projects and define advertising revenue as commercial use; Free Heart has optional ad/sponsorship features, so that would need explicit permission before use. Free Heart does not scrape consumer services or pretend previews are full tracks.
 
-The Podcast page reads the briefing aloud with the browser's native Speech Synthesis API. The user can choose an installed voice, play or stop a briefing, and enable periodic checks that speak newly discovered stories. It does not copy entire publisher articles; it reads the RSS headline and short feed summary and preserves source links.
+## The separate Newsroom briefing
 
-### Important operating limits
+The Podcast page remains a separate, source-linked RSS briefing; it is not part of Radio and does not generate an original show. The server refreshes the configured world, business, technology, science, entertainment, and football feeds approximately once per minute. `GET /api/audio/news?category=all` provides current stories, timestamps, publishers, summaries, and the existing reported/corroborated/official labels. The Podcast page can read headlines and short feed summaries with the device/browser's built-in voice; it links back to sources and does not copy full publisher articles.
 
-- This is a periodically refreshed briefing, not second-by-second live reporting. RSS publishers control when stories appear and update.
-- Speech uses the device/browser's installed voices. No paid TTS account or server-side audio-generation key is required.
-- Browser speech synthesis is not guaranteed to continue with the screen locked, browser suspended, or app closed. Background behavior depends on Android and browser policy.
-- The current spoken briefing is generated on the listening device; it is not yet a downloadable MP3 or a public podcast RSS feed.
-- Music playlists, likes, and station feedback are stored locally in browser storage; they are not yet account-synced.
-- Live radio stations must publish a working HTTPS stream. Directory records can become stale or unavailable.
-- No music or news provider is represented as owned by Free Heart. Attribution and provider terms remain applicable.
+## Important operating limits
+
+- RSS updates are periodic, not second-by-second; publishers control when stories appear and change.
+- The Podcast page uses the device/browser speech engine. Voice quality and background playback vary by device and browser; it is not an MP3, public podcast RSS feed, or guaranteed 24-hour broadcast.
+- Music playlists, likes, station feedback, and recent station history stay in local browser storage unless moved manually with a backup.
+- Radio Browser entries can go stale. A healthy HTTPS listing and bitrate do not prove the stream is currently reachable, compatible with a given browser, or actually delivering the advertised audio quality.
+- Random station history covers only stations that began playing in this browser. Clearing browser data may make them new again.
+- Audius supplies independent-music discovery, not a universal or major-label catalog.
+- Automated checks do not verify live Audius playback, Radio Browser stream availability, or the Render deployment; those require separate live checks.
+- Free Heart does not own the external music or radio streams. Attribution, rights, and provider terms remain applicable.
 
 ## Useful references
 
-- [Audius API](https://docs.audius.co/api/)
+- [Audius API](https://docs.audius.org/api/)
 - [Radio Browser API](https://docs.radio-browser.info/)
-- [Pandora Music Genome Project overview](https://www.pandora.com/corporate/mgp.shtml)
-- [Wavely podcast/radio player](https://github.com/bndF1/wavely)
-- [Nova Media Radio: live news + TTS + Icecast](https://github.com/nikodindon/nova-media-radio)
+- [Radio Browser directory](https://www.radio-browser.info/)
+- [Spotify Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk/tutorials/getting-started)
+- [Apple MusicKit](https://developer.apple.com/musickit/)
+- [Jamendo API terms](https://devportal.jamendo.com/api_terms_of_use)
