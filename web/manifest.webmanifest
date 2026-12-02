@@ -1,10 +1,11 @@
 {
-  "name": "free❤️‍🔥",
-  "short_name": "free❤️‍🔥",
-  "start_url": "/",
+  "name": "Free Heart Film Library",
+  "short_name": "Free Heart",
+  "description": "Search films and series, check sources, and continue watching on this device.",
+  "start_url": "/#/",
   "display": "standalone",
-  "background_color": "#0b0b0f",
-  "theme_color": "#e50914",
+  "background_color": "#f4efe5",
+  "theme_color": "#f4efe5",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }

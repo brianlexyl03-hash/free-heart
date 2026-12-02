@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/core.js && node --check src/music.js && node --check src/radio.js",
+    "check": "node --check src/index.js && node --check src/core.js && node --check src/music.js && node --check src/radio.js && node --check src/movie-web-providers.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@fastify/rate-limit": "^9.1.0",
     "@fastify/static": "^7.0.4",
     "fastify": "^4.28.1",
+    "@movie-web/providers": "2.4.13",
     "web-push": "^3.6.7",
     "zod": "^3.23.8"
   },

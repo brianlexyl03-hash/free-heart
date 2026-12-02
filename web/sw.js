@@ -1,5 +1,5 @@
-const V = 'free-shell-v13';
-const SHELL = ['/', '/app.js', '/abr.js', '/player.js', '/clipper.js', '/ai-connectors.js', '/postiz.js', '/maturity.js', '/styles.css', '/live.js', '/live.css', '/live-config.js', '/manifest.webmanifest', '/icon.svg'];
+const V = 'free-shell-v14';
+const SHELL = ['/', '/app.js', '/abr.js', '/player.js', '/maturity.js', '/library-state.mjs', '/caps.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 const DB_NAME = 'free-downloads-v1';
 const STORE = 'tasks';
 const MAX_ACTIVE = 3;

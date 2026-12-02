@@ -1,15 +1,18 @@
 import { mountPlayer } from './player.js';
-import { mountClipEditor } from './clipper.js';
-import { musicPage, radioPage, podcastPage } from './music.js';
 import { ABR_CONFIG, networkProfile, capLadder, capQuality, newAbrState, updateEstimate, chooseNext, logLevelSwitched } from './abr.js';
 import { info as matureInfo, confirmAccess, getMode, setMode, flag, unflag, markConfirmed } from './maturity.js';
+import { createLibraryState } from './library-state.mjs';
 const app = document.getElementById('app');
+const library = createLibraryState();
+function clearLegacyProgress(id, episode = '') { try { localStorage.removeItem(`free.pos.${id}|${episode || ''}`); } catch { /* storage is optional */ } }
+function clearAllLegacyProgress() { try { for (let i = localStorage.length - 1; i >= 0; i -= 1) { const key = localStorage.key(i); if (key?.startsWith('free.pos.') && !key.startsWith('free.pos.dl.')) localStorage.removeItem(key); } } catch { /* storage is optional */ } }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+const durationLabel = (seconds) => { const n = Math.floor(Number(seconds) || 0); return n > 0 ? `${Math.floor(n / 60)} min` : ''; };
+const safeSourceUrl = (value) => { try { const url = new URL(String(value || '')); return url.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
 const titleUrl = (id) => `/title/${encodeURIComponent(id)}`;
 const TASTE_KEY = 'free.taste.v1';
 const NOTICE_KEY = 'free.notice.v1';
-const CONTINUE_KEY = 'free.continue.v1';
 let activeShortsFeed = null;
 let installPromptEvent = null;
 
@@ -54,25 +57,15 @@ function saveNoticeState(value) {
   localStorage.setItem(NOTICE_KEY, JSON.stringify(value));
 }
 
-function continueItems() {
-  try { return JSON.parse(localStorage.getItem(CONTINUE_KEY) || '[]').filter((item) => item?.id).slice(0, 12); } catch { return []; }
-}
-
-function saveContinue(item) {
-  try {
-    const next = [item, ...continueItems().filter((old) => old.id !== item.id || (old.episode || '') !== (item.episode || ''))].slice(0, 12);
-    localStorage.setItem(CONTINUE_KEY, JSON.stringify(next));
-  } catch { /* private mode or storage quota */ }
-}
-
-function removeContinue(id, episode = '') {
-  try { localStorage.setItem(CONTINUE_KEY, JSON.stringify(continueItems().filter((item) => item.id !== id || (item.episode || '') !== episode))); } catch { /* ignore */ }
-}
-
 function renderContinueRail(items) {
   if (!items.length) return '';
-  const cards = items.map((item) => `<a class="continue-card" href="#/watch/${encodeURIComponent(item.id)}${item.episode ? `?ep=${encodeURIComponent(item.episode)}` : ''}"><span class="continue-poster">${item.poster ? `<img loading="lazy" src="${esc(item.poster)}" alt="">` : '<span class="poster-placeholder"></span>'}<i>▶</i></span><b>${esc(item.title)}</b><small>${esc(item.episodeLabel || 'Resume watching')}</small><span class="continue-progress"><i style="width:${Math.min(96, Math.max(4, Number(item.progress || 0)))}%"></i></span></a>`).join('');
-  return `<section class="content-section home-rail continue-rail"><div class="row-heading"><h2>Continue watching</h2><button class="rail-clear ghost" id="clear-continue">Clear</button></div><div class="continue-row">${cards}</div></section>`;
+  const cards = items.map((item) => `<article class="continue-card"><a href="#/watch/${encodeURIComponent(item.id)}${item.episode ? `?ep=${encodeURIComponent(item.episode)}` : ''}"><span class="continue-poster">${item.poster ? `<img loading="lazy" src="${esc(item.poster)}" alt="">` : '<span class="poster-placeholder"></span>'}<i>▶</i></span><span class="continue-copy"><b>${esc(item.title)}</b><small>${esc(item.episodeLabel || 'Resume watching')} · ${Math.min(99, Math.max(0, Number(item.progress || 0)))}%</small><span class="continue-progress"><i style="width:${Math.min(99, Math.max(0, Number(item.progress || 0)))}%"></i></span></span></a><button class="continue-remove ghost" data-remove-progress="${esc(item.id)}" data-episode="${esc(item.episode || '')}" aria-label="Remove ${esc(item.title)} from Continue Watching">×</button></article>`).join('');
+  return `<section class="content-section home-rail continue-rail"><div class="row-heading"><h2>Continue watching</h2><button class="rail-clear ghost" id="clear-continue">Clear all</button></div><p class="local-note">Saved on this device only. Not synced between accounts or devices.</p><div class="continue-row">${cards}</div></section>`;
+}
+
+function renderWatchlistRail(items) {
+  if (!items.length) return '';
+  return `<section class="content-section home-rail"><div class="row-heading"><h2>My List</h2><span>Saved here · not synced</span></div><div class="poster-row">${items.slice(0, 6).map((item) => `<a class="poster-card" href="${titleUrl(item.id)}"><div class="poster-wrap">${item.poster ? `<img loading="lazy" src="${esc(item.poster)}" alt="">` : '<div class="poster-placeholder"></div>'}<span class="play-dot">▶</span></div><strong>${esc(item.title)}</strong><small>${esc(item.year || '')}${item.source ? ` · ${esc(item.source)}` : ''}</small></a>`).join('')}</div><a class="text-link" href="#/library">Open My List →</a></section>`;
 }
 
 function renderForYouRail(items) {
@@ -210,9 +203,24 @@ const resolveStream = (id, episode, resolution) => api('/api/resolve', {
 });
 
 function qualitySelect(resolutions = [], selected) {
-  const ladder = [...new Set([1080, 720, 540, 480, 360, ...resolutions.map(Number)].filter((r) => r >= 144 && r <= 4320))].sort((a, b) => b - a);
+  const ladder = [...new Set((resolutions || []).map(Number).filter((r) => r >= 144 && r <= 4320))].sort((a, b) => b - a);
+  if (!ladder.length) return '<span class="quality-unreported">Source quality not reported</span>';
   const labels = `<option value="auto" selected>Auto (network)</option>${ladder.map((r) => `<option value="${r}" ${Number(r) === Number(selected) ? 'selected' : ''}>${r >= 2160 ? '4K' : `${r}p`}</option>`).join('')}`;
   return `<label class="quality">Quality<select id="quality">${labels}</select></label>`;
+}
+function sourcePickerMarkup() { return '<label class="source-picker">Source<select id="source-provider" aria-label="Playback source"></select></label>'; }
+function paintSourcePicker(resolved, selectedIndex = 0) {
+  const select = document.getElementById('source-provider');
+  if (!select) return;
+  const candidates = resolved?.candidates || [];
+  select.innerHTML = candidates.map((candidate, index) => {
+    const provider = candidate.source || `Source ${index + 1}`;
+    const quality = Number(candidate.quality) > 0 ? ` · ${candidate.quality}p` : '';
+    const kind = candidate.kind === 'hls' ? ' · HLS' : '';
+    return `<option value="${index}">${esc(provider)}${quality}${kind}</option>`;
+  }).join('') || `<option value="0">${esc(resolved?.source || 'Source')}</option>`;
+  select.value = String(Math.min(selectedIndex, Math.max(0, candidates.length - 1)));
+  select.disabled = candidates.length < 2;
 }
 
 const verifiedKey = (id, episode, quality) => `free.verified.${id}|${episode || ''}|${quality || 'auto'}`;
@@ -278,10 +286,11 @@ function renderShortCards(items, heading = 'WeFeed short dramas') {
   return `<section class="search-short-results"><div class="row-heading"><h2>${esc(heading)}</h2><span>${shown.length} vertical stories</span></div><div class="shorts-grid">${cards}</div><p class="search-source-note">WeFeed catalogue only · <a href="#/shorts">Open the vertical feed →</a></p></section>`;
 }
 function renderSearchMedia(items, query, sponsor = null) {
-  const shorts = (items || []).filter(isShortItem);
-  const movies = (items || []).filter((item) => !isShortItem(item) && String(item.type || '').toLowerCase() === 'movie');
-  const series = (items || []).filter((item) => !isShortItem(item) && String(item.type || '').toLowerCase() !== 'movie');
-  return `${movies.length ? renderCards(movies, `Movies for “${query}”`, sponsor) : ''}${series.length ? renderCards(series, `Series for “${query}”`) : ''}${renderShortCards(shorts)}`;
+  const eligible = (items || []).filter((item) => !isShortItem(item));
+  const movies = eligible.filter((item) => String(item.type || '').toLowerCase() === 'movie');
+  const series = eligible.filter((item) => String(item.type || '').toLowerCase() !== 'movie');
+  if (!movies.length && !series.length) return '<div class="notice">No movie or series matches yet. Try another title.</div>';
+  return `${movies.length ? renderCards(movies, `Movies for “${query}”`, sponsor) : ''}${series.length ? renderCards(series, `Series for “${query}”`) : ''}`;
 }
 function renderUniversalResults(data, query) {
   const related = (data.related || []).map((term) => `<button class="related-search" data-query="${esc(term)}">${esc(term)} <span>⌕</span></button>`).join('');
@@ -291,38 +300,31 @@ function renderUniversalResults(data, query) {
 }
 
 async function home() {
-  const continuation = continueItems();
-  app.innerHTML = `<section class="hero"><div class="hero-copy"><span class="eyebrow">Your next obsession</span><h1>Watch something<br><em>unforgettable.</em></h1><p>Search movies, live news, people, and the web.</p><div class="search-shell"><span>⌕</span><input id="q" type="search" placeholder="Search Cristiano Ronaldo, Inception…" autocomplete="off"></div><div class="hero-actions"><button id="notify-me" class="ghost notify-button">⌁ Notify me of picks</button><button data-install-app class="ghost notify-button" ${installPromptEvent ? '' : 'hidden'}>＋ Install app</button><button id="share-free" class="ghost notify-button">↗ Share free</button></div><button id="mature-mode" class="ghost notify-button"></button></div></section>${renderContinueRail(continuation)}<section id="for-you" hidden></section><section id="results" class="content-section"><div class="row-heading"><h2>Find your next story</h2><span>Search movies, news, people, and the web</span></div><div class="notice">Start typing a person, headline, movie, or team.</div></section>`;
+  const continuation = library.continueWatching(12);
+  const watchlist = library.watchlist();
+  app.innerHTML = `<section class="hero"><div class="hero-copy"><span class="eyebrow">Free Heart · Film library</span><h1>Find a film<br><em>worth your time.</em></h1><p>Search real title records, check the source, and pick up where you left off.</p><form id="search-form" class="search-shell"><span aria-hidden="true">⌕</span><input id="q" type="search" placeholder="Search a movie or series…" autocomplete="off" aria-label="Search movies and series"><button type="submit" aria-label="Search">Search</button></form><p class="local-note">Your watch history and My List stay on this device. They are not synced.</p><button data-install-app class="ghost install-button" ${installPromptEvent ? '' : 'hidden'}>＋ Install app</button></div></section>${renderContinueRail(continuation)}${renderWatchlistRail(watchlist)}<section id="results" class="content-section search-results"><div class="row-heading"><h2>Find your next watch</h2><span>Movies and series</span></div><div class="notice">Search by title to see posters and available catalogue sources.</div></section>`;
   const input = document.getElementById('q');
   const results = document.getElementById('results');
-  document.getElementById('clear-continue')?.addEventListener('click', () => { localStorage.removeItem(CONTINUE_KEY); document.querySelector('.continue-rail')?.remove(); });
-  document.getElementById('notify-me').onclick = async (event) => { event.currentTarget.textContent = (await enableNotifications()) ? '✓ Picks enabled' : 'Notifications blocked'; };
+  document.getElementById('clear-continue')?.addEventListener('click', () => {
+    if (!library.clearProgress()) { results.innerHTML = '<div class="notice error"><strong>Could not clear Continue Watching</strong><span>Browser storage is unavailable or full.</span></div>'; return; }
+    clearAllLegacyProgress(); home();
+  });
+  document.querySelectorAll('[data-remove-progress]').forEach((button) => button.addEventListener('click', (event) => {
+    event.preventDefault(); event.stopPropagation();
+    if (!library.removeProgress(button.dataset.removeProgress, button.dataset.episode || '')) { results.innerHTML = '<div class="notice error"><strong>Could not remove this title</strong><span>Browser storage is unavailable or full.</span></div>'; return; }
+    clearLegacyProgress(button.dataset.removeProgress, button.dataset.episode || ''); home();
+  }));
   document.querySelector('[data-install-app]')?.addEventListener('click', async (event) => { event.currentTarget.textContent = (await installApp()) ? '✓ Installed' : 'Install unavailable'; });
-  document.getElementById('share-free').onclick = async (event) => { event.currentTarget.textContent = (await shareFreeHeart()) ? '✓ Link ready' : 'Share cancelled'; setTimeout(() => { event.currentTarget.textContent = '↗ Share free'; }, 2200); };
+  document.getElementById('search-form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
   let timer;
   let searchPage = 1;
   let searchItems = [];
-  let searchData = null;
   let searchRequest = 0;
-  let searchAd = null;
-  const wireRelated = () => document.querySelectorAll('.related-search').forEach((button) => { button.onclick = () => { input.value = button.dataset.query || ''; search(); }; });
-  api('/api/ads/search').then((ad) => {
-    if (!ad?.enabled) return;
-    searchAd = ad;
-    if (searchItems.length) {
-      const hadMore = Boolean(document.getElementById('load-more'));
-      const query = input.value.trim();
-      results.innerHTML = (searchData ? renderUniversalResults(searchData, query) : '') + renderSearchMedia(searchItems, query, searchAd) + (hadMore ? '<div class="search-more" style="display:flex;justify-content:center;padding:20px"><button id="load-more" class="ghost notify-button">Load more results</button></div>' : '');
-      wireSponsoredTracking();
-      wireRelated();
-    }
-    document.getElementById('load-more')?.addEventListener('click', () => search({ more: true }));
-  }).catch(() => {});
   async function search({ more = false } = {}) {
     const query = input.value.trim();
     const requestId = ++searchRequest;
     if (!query) {
-      searchPage = 1; searchItems = []; searchData = null;
+      searchPage = 1; searchItems = [];
       results.innerHTML = '<div class="row-heading"><h2>Find your next story</h2><span>Search to explore</span></div><div class="notice">Start typing a title above.</div>';
       return;
     }
@@ -335,20 +337,16 @@ async function home() {
       if (button) { button.disabled = true; button.textContent = 'Loading…'; }
     }
     try {
-      rememberTaste(query);
       const data = await api(`/api/search?q=${encodeURIComponent(query)}&page=${page}`);
       if (requestId !== searchRequest || input.value.trim() !== query) return;
-      searchData = data;
-      const incoming = Array.isArray(data.results) ? data.results : [];
+      const incoming = Array.isArray(data.results) ? data.results.filter((item) => !isShortItem(item)) : [];
       const previousCount = searchItems.length;
       const seen = new Set(searchItems.map((item) => item.id));
       for (const item of incoming) if (!seen.has(item.id)) { searchItems.push(item); seen.add(item.id); }
       searchPage = page;
       const moreButton = data.hasMore && searchItems.length > previousCount ? '<div class="search-more" style="display:flex;justify-content:center;padding:20px"><button id="load-more" class="ghost notify-button">Load more results</button></div>' : '';
-      results.innerHTML = renderUniversalResults(data, query) + renderSearchMedia(searchItems, query, searchAd) + moreButton;
-      wireSponsoredTracking();
+      results.innerHTML = renderSearchMedia(searchItems, query) + moreButton;
       document.getElementById('load-more')?.addEventListener('click', () => search({ more: true }));
-      wireRelated();
     } catch (error) {
       if (requestId !== searchRequest) return;
       if (more) {
@@ -358,21 +356,7 @@ async function home() {
     }
   }
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 350); });
-  const modeBtn = document.getElementById('mature-mode');
-  const paintMode = () => { modeBtn.textContent = getMode() === 'hide' ? '🔞 18+ titles: hidden' : '🔞 18+ titles: labelled'; };
-  paintMode();
-  modeBtn.onclick = () => { setMode(getMode() === 'hide' ? 'label' : 'hide'); paintMode(); if (input.value.trim()) search(); };
-  input.focus();
-  if (tasteSeeds().length) {
-    api('/api/recommendations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seeds: tasteSeeds() }) }).then((data) => {
-      const rail = document.getElementById('for-you');
-      if (!rail || !Array.isArray(data.results)) return;
-      rail.hidden = false;
-      rail.innerHTML = renderForYouRail(data.results) + renderShortCards(data.shortResults || [], 'WeFeed picks for you');
-    }).catch(() => {});
-  }
-  maybeRecommend();
-  checkUpstreamUpdate();
+  if (input.value.trim()) search();
 }
 
 function newsDate(value) {
@@ -400,37 +384,11 @@ async function newsPage(articleId = '') {
   }
 }
 
+let routeGeneration = 0;
 let activePlayer = null;
-let watchTimer = null;
-let promoGate = null;
-const PROMO_URL = 'https://www.instagram.com/try_it_nah/';
 const stopPlayer = () => {
-  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
   if (activePlayer) { activePlayer.destroy(); activePlayer = null; }
 };
-
-function showPromoGate(reason = 'download') {
-  if (promoGate) return promoGate;
-  promoGate = new Promise((resolve) => {
-    let left = 10;
-    const layer = document.createElement('div');
-    layer.className = 'promo-gate';
-    layer.setAttribute('role', 'dialog');
-    layer.setAttribute('aria-modal', 'true');
-    layer.innerHTML = `<div class="promo-card"><div class="promo-visual" aria-hidden="true"><span class="promo-orbit promo-orbit-a"></span><span class="promo-orbit promo-orbit-b"></span><span class="promo-core">f</span><i class="promo-spark promo-spark-a"></i><i class="promo-spark promo-spark-b"></i><i class="promo-spark promo-spark-c"></i></div><span class="eyebrow">${reason === 'watch' ? 'Thanks for watching' : 'Before your download'}</span><h2>Follow the story behind free</h2><p>Visit <b>@try_it_nah</b> on Instagram for updates, new drops, and creator news.</p><a class="promo-follow" href="${PROMO_URL}" target="_blank" rel="noopener noreferrer">Open Instagram ↗</a><div class="promo-count" aria-live="polite">Your video continues in <b>10</b>s</div><button class="primary promo-continue" disabled>Continue</button></div>`;
-    document.body.appendChild(layer);
-    const count = layer.querySelector('.promo-count b');
-    const button = layer.querySelector('.promo-continue');
-    const finish = () => { clearInterval(timer); layer.remove(); promoGate = null; resolve(true); };
-    const timer = setInterval(() => {
-      left -= 1;
-      if (left <= 0) { count.textContent = '0'; button.disabled = false; layer.querySelector('.promo-count').innerHTML = 'Thanks for supporting the creator.'; button.textContent = 'Continue'; clearInterval(timer); }
-      else count.textContent = String(left);
-    }, 1000);
-    button.addEventListener('click', finish, { once: true });
-  });
-  return promoGate;
-}
 const parseEp = (key) => { const m = /^s(\d+)e(\d+)$/i.exec(String(key || '')); return m ? { s: Number(m[1]), e: Number(m[2]) } : { s: 0, e: 0 }; };
 const shortEp = (label) => String(label || '').split(' — ')[0];
 const epTitle = (ep) => ep.label.replace(/^S\d+E\d+\s*[—-]?\s*/i, '').trim() || `Episode ${parseEp(ep.key).e}`;
@@ -451,14 +409,17 @@ function paintEpisodeStates(id) {
   });
 }
 
-async function titlePage(id) {
+async function titlePage(id, generation = routeGeneration) {
   app.innerHTML = '<div class="loading"><i></i><span>Loading title…</span></div>';
   try {
     const data = await api(`/api/title/${encodeURIComponent(id)}`);
+    if (generation !== routeGeneration) return;
+    document.title = `${data.title || 'Title'} · Free Heart`;
     const mi = matureInfo({ id, title: data.title, overview: data.overview });
     if (mi.mature) {
       const ok = await confirmAccess({ id, title: data.title, reasons: mi.reasons });
       if (!ok) { location.hash = '#/'; return; }
+      if (generation !== routeGeneration) return;
     } else rememberTaste(data.title);
     const episodes = data.episodes || [];
     const seasons = groupSeasons(episodes);
@@ -466,8 +427,13 @@ async function titlePage(id) {
     let season = [...seasons.keys()][0];
     let current = isSeries ? seasons.get(season)[0].key : null;
     const seasonSelect = seasons.size > 1 ? `<label class="episode-picker">Season<select id="season">${[...seasons.entries()].map(([n, l]) => `<option value="${n}">Season ${n} · ${l.length} ep</option>`).join('')}</select></label>` : '';
-    const sourceLabel = data.isShort || /^wefeedshort:/i.test(String(id)) ? 'WeFeed · Short drama' : `${itemSource({ ...data, id }) || 'Verified catalogue'} · ${data.type || 'Feature'}`;
-    app.innerHTML = `<section class="detail-hero" style="--poster:url('${esc(data.poster || '')}')"><div class="detail-poster">${data.poster ? `<img src="${esc(data.poster)}" alt="">` : '<div class="poster-placeholder"></div>'}</div><div class="detail-copy"><span class="eyebrow">${esc(sourceLabel)}</span><h1>${esc(data.title)}</h1><div class="meta"><span>${esc(data.year || '')}</span><span>HD</span>${mi.mature ? '<span class="age-chip">18+</span>' : '<span>Not rated</span>'}${isSeries ? `<span>${seasons.size} season${seasons.size > 1 ? 's' : ''} · ${episodes.length} episodes</span>` : ''}</div>${mi.mature ? `<div class="advisory"><b>18+</b><span>${esc(mi.reasons.join(' · '))}</span></div>` : ''}<p>${esc(data.overview || 'A new story is waiting for you.')}</p><button id="flag-18" class="linkish">${mi.mature ? 'Not 18+? Remove the label' : 'Mark this title as 18+'}</button><div class="actions"><button id="play" class="primary">▶ Play</button><button id="download" class="secondary">⇩ Download</button></div><div id="title-status"></div></div></section>${isSeries ? `<section class="content-section"><div class="row-heading"><h2>Episodes</h2>${seasonSelect}</div><div id="episodes" class="ep-list"></div></section>` : ''}<section class="content-section"><div class="row-heading"><h2>More details</h2></div><div class="detail-facts"><span><b>Title</b>${esc(data.title)}</span><span><b>Format</b>${esc(data.type || 'Movie')}</span><span><b>Source</b>${esc(sourceLabel)}</span><span><b>Offline</b>Private browser storage</span></div></section>`;
+    const sourceLabel = data.isShort || /^wefeedshort:/i.test(String(id)) ? 'WeFeed · Short drama' : `${itemSource({ ...data, id }) || 'Catalogue'} · ${data.type || 'Movie'}`;
+    const quality = data.quality?.label && data.quality.label !== 'unknown' ? String(data.quality.label) : '';
+    const runtime = durationLabel(data.quality?.durationSeconds);
+    const sourcePage = safeSourceUrl(data.canonicalUrl);
+    const licensePage = safeSourceUrl(data.rightsUrl);
+    const savedToList = library.hasWatchlist(id);
+    app.innerHTML = `<section class="detail-hero" style="--poster:url('${esc(data.poster || '')}')"><div class="detail-poster">${data.poster ? `<img src="${esc(data.poster)}" alt="">` : '<div class="poster-placeholder"></div>'}</div><div class="detail-copy"><span class="eyebrow">${esc(sourceLabel)}</span><h1>${esc(data.title)}</h1><div class="meta">${data.year ? `<span>${esc(data.year)}</span>` : ''}${quality ? `<span>Source file · ${esc(quality)}</span>` : ''}${runtime ? `<span>${esc(runtime)}</span>` : ''}${mi.mature ? '<span class="age-chip">18+</span>' : ''}${isSeries ? `<span>${seasons.size} season${seasons.size > 1 ? 's' : ''} · ${episodes.length} episodes</span>` : ''}</div>${mi.mature ? `<div class="advisory"><b>18+</b><span>${esc(mi.reasons.join(' · '))}</span></div>` : ''}<p>${esc(data.overview || 'A new story is waiting for you.')}</p><div class="actions"><button id="play" class="primary">▶ Play</button><button id="watchlist" class="secondary">${savedToList ? '✓ In My List' : '＋ My List'}</button><button id="download" class="secondary">⇩ Download</button></div><button id="flag-18" class="linkish">${mi.mature ? 'Not 18+? Remove the label' : 'Mark this title as 18+'}</button><div id="title-status"></div></div></section>${isSeries ? `<section class="content-section"><div class="row-heading"><h2>Episodes</h2>${seasonSelect}</div><div id="episodes" class="ep-list"></div></section>` : ''}<section class="content-section"><div class="row-heading"><h2>Source details</h2><span>Catalogue information, not a playback guarantee</span></div><div class="detail-facts"><span><b>Title</b>${esc(data.title)}</span><span><b>Format</b>${esc(data.type || 'Movie')}</span><span><b>Catalogue source</b>${esc(sourceLabel)}</span>${quality ? `<span><b>File quality</b>${esc(quality)}</span>` : ''}${runtime ? `<span><b>Runtime</b>${esc(runtime)}</span>` : ''}${data.rights ? `<span><b>License / rights</b>${esc(data.rights)}</span>` : ''}${data.attribution ? `<span><b>Attribution</b>${esc(data.attribution)}</span>` : ''}${sourcePage ? `<span><b>Original item</b><a href="${esc(sourcePage)}" target="_blank" rel="noopener noreferrer">Open source page ↗</a></span>` : ''}${licensePage ? `<span><b>Rights information</b><a href="${esc(licensePage)}" target="_blank" rel="noopener noreferrer">Review license ↗</a></span>` : ''}<span><b>My List</b>Saved on this device only · not synced</span></div></section>`;
     const status = document.getElementById('title-status');
     const playBtn = document.getElementById('play');
     const watchHash = (ep) => `#/watch/${encodeURIComponent(id)}${ep ? `?ep=${encodeURIComponent(ep)}` : ''}`;
@@ -488,9 +454,18 @@ async function titlePage(id) {
     });
     document.getElementById('season')?.addEventListener('change', (event) => { season = Number(event.target.value); current = seasons.get(season)[0].key; paintPlay(); paintEpisodes(); });
     playBtn.onclick = () => { location.hash = watchHash(current); };
+    document.getElementById('watchlist').onclick = (event) => {
+      const result = library.toggleWatchlist({ id, title: data.title, year: data.year, poster: data.poster, type: data.type || 'movie', source: data.source || itemSource({ ...data, id }) });
+      if (!result.ok) {
+        event.currentTarget.textContent = savedToList ? '✓ In My List' : '＋ My List';
+        status.innerHTML = '<div class="notice error"><strong>Could not update My List</strong><span>Browser storage is unavailable or full. Your list has not been changed.</span></div>';
+        return;
+      }
+      event.currentTarget.textContent = result.saved ? '✓ In My List' : '＋ My List';
+    };
     document.getElementById('flag-18').onclick = () => { if (mi.mature) unflag(id); else { flag(id); markConfirmed(id); } titlePage(id); };
     document.getElementById('download').onclick = () => openDownloadSheet({ id, data, seasons, season, current, out: status });
-  } catch (error) { app.innerHTML = errBox(error); }
+  } catch (error) { if (generation === routeGeneration) app.innerHTML = errBox(error); }
 }
 
 function openDownloadSheet({ id, data, seasons, season, current, out }) {
@@ -576,10 +551,11 @@ function playerHint(kind) {
     : 'Swipe up/down on the left half for brightness and on the right half for volume. Swipe sideways to seek. Double-tap the left or right side to skip 10 s. Pinch to zoom. Tap once for controls.';
 }
 
-async function watchPage(id, episode) {
+async function watchPage(id, episode, generation = routeGeneration) {
   app.innerHTML = '<div class="loading"><i></i><span>Preparing your stream…</span></div>';
   try {
     const [firstResponse, meta] = await Promise.all([resolveStream(id, episode), api(`/api/title/${encodeURIComponent(id)}`).catch(() => null)]);
+    if (generation !== routeGeneration) return;
     const profile = networkProfile();
     let first = firstResponse;
     const advertised = (first.resolutions || []).map(Number).filter((height) => Number.isFinite(height));
@@ -589,10 +565,12 @@ async function watchPage(id, episode) {
     }
     const wi = matureInfo({ id, title: meta?.title, overview: meta?.overview });
     if (wi.mature && !(await confirmAccess({ id, title: meta?.title || 'This title', reasons: wi.reasons }))) { location.hash = '#/'; return; }
+    if (generation !== routeGeneration) return;
     let resolved = first;
     let candidateIndex = 0;
     const epLabel = episode ? ((meta?.episodes || []).find((e) => e.key === episode)?.label || episode) : '';
     const title = meta ? `${meta.title}${epLabel ? ` · ${epLabel}` : ''}` : (epLabel || 'Now playing');
+    document.title = `${title} · Free Heart`;
     let res = capQuality(resolved.selectedResolution, profile);
     let autoQuality = true;
     let lastAdapt = 0;
@@ -600,13 +578,13 @@ async function watchPage(id, episode) {
     let switchingQuality = false;
     app.innerHTML = `<div class="player-top"><a href="${titleUrl(id)}" class="back">← Back to title</a><span class="player-badge">${resolved.kind === 'hls' ? 'LIVE STREAM' : 'STREAMING'}</span></div><div id="vp-host" class="vp-host"></div><div class="player-controls"><div><span class="eyebrow">Now playing</span><h2>${esc(title)}</h2></div>${qualitySelect(capLadder(resolved.resolutions, profile), res)}</div><div id="player-message" class="notice subtle">${playerHint(resolved.kind)}</div><div id="clip-editor"></div>`;
     const message = document.getElementById('player-message');
+    document.querySelector('.player-controls')?.insertAdjacentHTML('beforeend', sourcePickerMarkup());
     const posKey = `free.pos.${id}|${episode || ''}`;
-    const resumeItem = { id, title: meta?.title || title, poster: meta?.poster || '', episode: episode || '', episodeLabel: epLabel || '', progress: 0, updatedAt: Date.now() };
+    const savedProgress = library.getProgress(id, episode || '');
+    const resumeItem = { id, title: meta?.title || title, year: meta?.year || '', poster: meta?.poster || '', type: meta?.type || 'movie', episode: episode || '', episodeLabel: epLabel || '', source: resolved.source || '', updatedAt: Date.now() };
     const subs = (r) => (r.subtitles || []).map((s) => ({ src: s.src, label: s.label, srclang: subtitleCode(s.lang) }));
     let vp;
-    let watchedMs = 0;
-    let watchTick = Date.now();
-    let watchGateOpen = false;
+    paintSourcePicker(resolved, candidateIndex);
     const switchQuality = async (r, fromAdaptive = false, reason = 'manual') => {
       if (switchingQuality) return;
       switchingQuality = true;
@@ -614,9 +592,14 @@ async function watchPage(id, episode) {
       try {
         autoQuality = r === 'auto' || fromAdaptive;
         const requested = r === 'auto' ? undefined : capQuality(Number(r), profile);
-        resolved = await resolveStream(id, episode, requested);
-        candidateIndex = 0;
-        const maxSource = Math.max(...(resolved.resolutions || []).map(Number).filter((n) => n > 0), 0);
+        const preferredSource = resolved.candidates?.[candidateIndex]?.source || resolved.source || '';
+        const refreshed = await resolveStream(id, episode, requested);
+        const matchingIndex = refreshed.candidates?.findIndex((candidate) => String(candidate.source || '').toLowerCase() === String(preferredSource).toLowerCase()) ?? -1;
+        candidateIndex = matchingIndex >= 0 ? matchingIndex : 0;
+        const activeCandidate = refreshed.candidates?.[candidateIndex];
+        resolved = activeCandidate ? { ...refreshed, ...activeCandidate, stream: activeCandidate.stream || refreshed.stream, source: activeCandidate.source || refreshed.source, selectedResolution: activeCandidate.quality || refreshed.selectedResolution } : refreshed;
+        paintSourcePicker(resolved, candidateIndex);
+        const maxSource = Number(activeCandidate?.quality) || Math.max(...(resolved.resolutions || []).map(Number).filter((n) => n > 0), 0);
         const nextQuality = requested || capQuality(resolved.selectedResolution, profile);
         const previous = res;
         // When the source is larger, the gateway transcodes to the requested
@@ -632,16 +615,12 @@ async function watchPage(id, episode) {
     };
     vp = mountPlayer(document.getElementById('vp-host'), {
       src: resolved.stream, title, kind: resolved.kind, allowShortMedia: false, tracks: subs(resolved), qualities: capLadder(resolved.resolutions, profile), selectedQuality: res,
-      startAt: Number(localStorage.getItem(posKey) || 0),
+      startAt: Number(savedProgress?.time || localStorage.getItem(posKey) || 0),
       onProgress: async (t, d) => {
-        try {
-          if (Number.isFinite(d) && d - t < 60) { localStorage.removeItem(posKey); removeContinue(id, episode || ''); }
-          else {
-            localStorage.setItem(posKey, String(Math.floor(t)));
-            saveContinue({ ...resumeItem, progress: Number.isFinite(d) && d > 0 ? Math.round((t / d) * 100) : 8, updatedAt: Date.now() });
-          }
-        } catch { /* ignore */ }
-        if (autoQuality && Date.now() - lastAdapt > ABR_CONFIG.abrSwitchInterval && vp?.video?.buffered?.length) {
+        if (!Number.isFinite(t) || t < 5) return;
+        try { localStorage.setItem(posKey, String(Math.floor(t))); } catch { /* storage is optional */ }
+        try { library.saveProgress({ ...resumeItem, source: resolved.source || resumeItem.source, time: t, duration: d, updatedAt: Date.now() }); } catch { /* storage is optional */ }
+        if (!vp?.video?.paused && autoQuality && Date.now() - lastAdapt > ABR_CONFIG.abrSwitchInterval && vp?.video?.buffered?.length) {
           const v = vp.video; let end = 0;
           for (let i = 0; i < v.buffered.length; i += 1) if (v.buffered.start(i) <= t + 0.5) end = Math.max(end, v.buffered.end(i));
           const ahead = Math.min(ABR_CONFIG.maxMaxBufferLength, Math.max(0, end - t));
@@ -654,37 +633,38 @@ async function watchPage(id, episode) {
         }
       },
       onQuality: (quality) => switchQuality(capQuality(quality, profile), false, 'manual'),
-      onClip: (video) => mountClipEditor(document.getElementById('clip-editor'), { video, title }),
       onRetry: async (automatic = false) => {
         const candidates = resolved.candidates || [];
         if (candidateIndex + 1 < candidates.length) {
           candidateIndex += 1;
           const next = candidates[candidateIndex];
+          resolved = { ...resolved, kind: next.kind, source: next.source || 'Source provider', selectedResolution: next.quality || 0 };
+          paintSourcePicker(resolved, candidateIndex);
           return { src: next.stream, tracks: subs(resolved) };
         }
         if (automatic) return null;
         resolved = await resolveStream(id, episode, res);
         candidateIndex = 0;
+        paintSourcePicker(resolved, candidateIndex);
         return { src: resolved.stream, tracks: subs(resolved) };
       },
     });
     activePlayer = vp;
-    watchTimer = setInterval(async () => {
-      const now = Date.now();
-      if (!vp?.video || vp.video.paused || document.visibilityState !== 'visible') { watchTick = now; return; }
-      watchedMs += Math.max(0, now - watchTick);
-      watchTick = now;
-      if (watchedMs < 50 * 60 * 1000 || watchGateOpen) return;
-      watchGateOpen = true;
-      vp.video.pause();
-      await showPromoGate('watch');
-      watchedMs = 0;
-      watchTick = Date.now();
-      watchGateOpen = false;
-      if (activePlayer === vp && document.visibilityState === 'visible') vp.video.play().catch(() => {});
-    }, 1000);
+    vp.video.addEventListener('ended', () => { library.removeProgress(id, episode || ''); clearLegacyProgress(id, episode || ''); });
+    document.getElementById('source-provider')?.addEventListener('change', (event) => {
+      const index = Number(event.target.value);
+      const candidate = resolved.candidates?.[index];
+      if (!candidate || !vp) return;
+      candidateIndex = index;
+      resolved = { ...resolved, stream: candidate.stream || resolved.stream, kind: candidate.kind, source: candidate.source || 'Source provider', selectedResolution: candidate.quality || 0 };
+      res = Number(candidate.quality) || 0;
+      const qualitySelectEl = document.getElementById('quality');
+      if (qualitySelectEl) qualitySelectEl.value = res && [...qualitySelectEl.options].some((option) => option.value === String(res)) ? String(res) : 'auto';
+      vp.setSource(resolved.stream, { startAt: vp.video.currentTime, tracks: subs(resolved), qualities: capLadder(resolved.resolutions, profile), selectedQuality: res });
+      message.textContent = `Source: ${resolved.source}${res ? ` · ${res}p` : ''}`;
+    });
     document.getElementById('quality')?.addEventListener('change', (event) => switchQuality(event.target.value === 'auto' ? 'auto' : capQuality(Number(event.target.value), profile), false, 'manual'));
-  } catch (error) { app.innerHTML = errBox(error) + `<a class="secondary back-button" href="${titleUrl(id)}">← Back to title</a>`; }
+  } catch (error) { if (generation === routeGeneration) app.innerHTML = errBox(error) + `<a class="secondary back-button" href="${titleUrl(id)}">← Back to title</a>`; }
 }
 
 // ---------- downloads: IndexedDB is the single source of truth, the service worker does the work ----------
@@ -719,7 +699,8 @@ function paintBadge() {
   if (!badge) return;
   const c = counts(); const n = c.downloading + c.queued;
   badge.hidden = n === 0; badge.textContent = String(n);
-  document.title = n ? `(${n}↓) free❤️‍🔥` : 'free❤️‍🔥';
+  const title = document.title.replace(/^\(\d+↓\)\s*/, '');
+  document.title = n ? `(${n}↓) ${title}` : title;
 }
 async function swPost(message) {
   if (!('serviceWorker' in navigator)) return false;
@@ -761,7 +742,6 @@ async function loadDownloads() {
 }
 
 async function queueDownloads({ id, data, items, resolution, out }) {
-  await showPromoGate('download');
   if (!navigator.storage?.getDirectory) { out.innerHTML = '<div class="notice error">This browser does not support private downloads.</div>'; return; }
   if (!('serviceWorker' in navigator)) { out.innerHTML = '<div class="notice error">Background downloads are not supported by this browser.</div>'; return; }
   const di = matureInfo({ id, title: data.title, overview: data.overview });
@@ -912,7 +892,6 @@ async function playDownload(t) {
       allowShortMedia: true,
       info: { size: file.size, mime: t.type || 'video/mp4', ranges: true }, startAt: Number(localStorage.getItem(key) || 0),
       onProgress: (x, d) => { try { if (Number.isFinite(d) && d - x < 60) localStorage.removeItem(key); else localStorage.setItem(key, String(Math.floor(x))); } catch { /* ignore */ } },
-      onClip: (video) => mountClipEditor(clipHost, { video, title: t.name }),
     });
     host.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch { alert('This file is no longer in browser storage. Download it again.'); }
@@ -944,6 +923,20 @@ function downloadsPage() {
   }
   app.onclick = downloadsClick;
 }
+function libraryPage() {
+  const items = library.watchlist();
+  const cards = items.map((item) => `<article class="library-card"><a href="${titleUrl(item.id)}"><span class="library-poster">${item.poster ? `<img loading="lazy" src="${esc(item.poster)}" alt="">` : '<span class="poster-placeholder"></span>'}</span><span class="library-copy"><b>${esc(item.title)}</b><small>${esc(item.year || item.type || 'Movie')}${item.source ? ` · ${esc(item.source)}` : ''}</small></span></a><button class="ghost" data-remove-list="${esc(item.id)}">Remove</button></article>`).join('');
+  app.innerHTML = `<section class="page-heading"><span class="eyebrow">Personal collection</span><h1>My List</h1><p>Saved on this device only. Your list is not synced between accounts or devices.</p></section>${items.length ? `<section class="library-grid">${cards}</section>` : '<section class="content-section"><div class="notice"><strong>Your list is empty.</strong><span>Open a movie or series and add it to My List.</span><a href="#/">Search the library →</a></div></section>'}`;
+  app.onclick = (event) => {
+    const button = event.target.closest('[data-remove-list]');
+    if (!button) return;
+    if (!library.removeWatchlist(button.dataset.removeList)) {
+      button.insertAdjacentHTML('afterend', '<p class="notice error">Could not update My List because browser storage is unavailable or full.</p>');
+      return;
+    }
+    libraryPage();
+  };
+}
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (event) => {
     const d = event.data || {};
@@ -960,12 +953,7 @@ if ('serviceWorker' in navigator) {
 }
 
 function aboutPage() {
-  app.innerHTML = `<section class="page-heading"><span class="eyebrow">The way you watch</span><h1>Stories, on your terms.</h1><p>A cinematic web app for browsing, streaming and saving titles for private offline playback.</p></section><div class="feature-grid"><div><b>Watch</b><span>Quality controls, subtitles and browser-native playback.</span></div><div><b>Save</b><span>Downloads stay inside your browser’s private storage.</span></div><div><b>Every screen</b><span>Designed for phones first, with desktop room to breathe.</span></div><div><b>18+ labels</b><span>Titles that look mature get an 18+ tag and ask you to confirm first. Use the 18+ switch on the home screen to hide them completely.</span></div></div><section class="siteguard-panel"><div><span class="eyebrow">SiteGuard</span><h2>Protected while you watch</h2><p>Embedded defensive monitoring keeps resolver traffic bounded and the media relay safer without collecting viewer history.</p></div><div class="siteguard-status" id="siteguard-status"><span class="loading compact"><i></i>Checking protection status…</span></div></section><div class="social-row"><a href="https://instagram.com/try_it_nah" target="_blank" rel="noreferrer">◎ Instagram · @try_it_nah</a><span id="whatsapp-link"></span></div>`;
-  api('/api/siteguard/status').then((status) => {
-    const box = document.getElementById('siteguard-status'); if (!box) return;
-    box.innerHTML = `<div class="siteguard-live"><i></i><b>${status.ok ? 'Protection active' : 'Protection needs attention'}</b></div><div class="siteguard-metrics"><span><b>${Number(status.requests || 0).toLocaleString()}</b><small>requests observed</small></span><span><b>${Number(status.blocked || 0).toLocaleString()}</b><small>rate-limited</small></span><span><b>${Number(status.errors || 0).toLocaleString()}</b><small>server errors</small></span></div><small class="siteguard-note">${esc((status.protections || []).join(' · '))}</small>`;
-  }).catch(() => { const box = document.getElementById('siteguard-status'); if (box) box.innerHTML = '<div class="siteguard-live muted"><i></i><b>Status unavailable</b></div><small class="siteguard-note">Playback remains available; protection status could not be read.</small>'; });
-  api('/api/social').then((social) => { if (social.whatsapp) document.getElementById('whatsapp-link').innerHTML = `<a href="${esc(social.whatsapp)}" target="_blank" rel="noreferrer">◉ WhatsApp</a>`; }).catch(() => {});
+  app.innerHTML = '<section class="page-heading"><span class="eyebrow">Free Heart · Film library</span><h1>Find it. Check the source. Press play.</h1><p>Free Heart is a focused catalogue and player. A title record or poster is not a promise that every stream is online.</p></section><section class="about-grid"><article><b>Search</b><p>Browse movie and series records with the artwork and details available from their catalogue sources.</p></article><article><b>Playback</b><p>Choose from sources that pass the server’s media checks. A provider can still go offline or block a browser during playback.</p></article><article><b>Your library</b><p>Continue Watching and My List are stored in this browser only. They are not synced between accounts or devices.</p></article><article><b>Downloads</b><p>Offline downloads depend on the selected source and browser storage support. No stream is promised before it is checked.</p></article></section><p class="about-footnote">No AI or paid service is required by this movie-library interface. Source rights and playback availability are shown where the catalogue provides that information.</p>';
 }
 
 async function shortsPage() {
@@ -1070,33 +1058,32 @@ async function shortsPage() {
   await loadCatalogue();
 }
 function route() {
-  activeShortsFeed?.();
-  activeShortsFeed = null;
+  const generation = ++routeGeneration;
   app.onclick = null;
   stopPlayer();
   document.querySelector('.sheet-backdrop')?.remove();
   const cleanTitle = /^\/title\/(.+)$/.exec(location.pathname);
-  if (cleanTitle && !location.hash) return titlePage(decodeURIComponent(cleanTitle[1]));
-  if (location.pathname === '/about' && !location.hash) { checkUpstreamUpdate(); return aboutPage(); }
+  if (cleanTitle && !location.hash) return titlePage(decodeURIComponent(cleanTitle[1]), generation);
   const [segment, rawTail = ''] = location.hash.replace(/^#\//, '').split('/');
-  if (segment === 'title') return titlePage(decodeURIComponent(rawTail));
-  if (segment === 'live') return; // web/live.js owns the Live Match Center route
-  if (segment === 'music') return musicPage();
-  if (segment === 'radio') return radioPage();
-  if (segment === 'podcast') return podcastPage();
-  if (segment === 'news') return newsPage(rawTail ? decodeURIComponent(rawTail) : '');
-  if (segment === 'watch') { const [rawId, query] = rawTail.split('?'); return watchPage(decodeURIComponent(rawId), new URLSearchParams(query).get('ep')); }
-  if (segment === 'downloads') return downloadsPage();
-  if (segment === 'shorts') return shortsPage();
-  if (segment === 'about') { checkUpstreamUpdate(); return aboutPage(); }
+  document.title = 'Free Heart — Film library';
+  if (location.pathname === '/about' || segment === 'about') { document.title = 'About · Free Heart'; return aboutPage(); }
+  if (segment === 'title') { document.title = 'Title · Free Heart'; return titlePage(decodeURIComponent(rawTail), generation); }
+  if (segment === 'watch') { const [rawId, query] = rawTail.split('?'); document.title = 'Now playing · Free Heart'; return watchPage(decodeURIComponent(rawId), new URLSearchParams(query).get('ep'), generation); }
+  if (segment === 'downloads') { document.title = 'Downloads · Free Heart'; return downloadsPage(); }
+  if (segment === 'library') { document.title = 'My List · Free Heart'; return libraryPage(); }
+  if (segment && segment !== '') location.hash = '#/';
   home();
 }
 
 addEventListener('hashchange', route);
 route();
+document.querySelector('.search-link')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  if (location.hash !== '#/') location.hash = '#/';
+  if (document.getElementById('q')) document.getElementById('q').focus({ preventScroll: true });
+  else setTimeout(() => document.getElementById('q')?.focus({ preventScroll: true }), 80);
+});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 loadDownloads();
 setInterval(syncDownloads, 20000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncDownloads(); });
-addEventListener('online', maybeRecommend);
-setTimeout(maybeRecommend, 2500);

@@ -56,7 +56,6 @@ export function mountPlayer(host, opts) {
         <button class="vp-btn" data-act="speed">${svg('speed')}<span class="vp-speed-label">1×</span></button>
         <button class="vp-btn" data-act="subs">${svg('cc')}<span>Subtitles</span></button>
         <button class="vp-btn" data-act="info">${svg('info')}<span>Info</span></button>
-        <button class="vp-btn" data-act="clip"><span class="vp-clip-icon">✂</span><span>Clip</span></button>
       </div>
       <div class="vp-center">
         <button class="vp-round" data-act="back">−10</button>
@@ -452,6 +451,9 @@ export function mountPlayer(host, opts) {
     const now = Date.now();
     if (now - lastProgress > 4000) { lastProgress = now; opts.onProgress?.(video.currentTime, video.duration); }
   });
+  const saveProgressNow = () => { if (!video.ended) opts.onProgress?.(video.currentTime, video.duration); };
+  video.addEventListener('pause', saveProgressNow);
+  window.addEventListener('pagehide', saveProgressNow, { once: true });
   document.addEventListener('visibilitychange', onVis);
   function onVis() { if (document.visibilityState === 'visible') wake(); }
   const onFs = () => { paintFs(); if (!document.fullscreenElement && rotLocked) { rotLocked = false; paintRot(); } applyAspect(); };

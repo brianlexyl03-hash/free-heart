@@ -11,6 +11,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { core, CoreUnavailable, CoreBadResponse, CoreClientError } from './core.js';
+import { parseMovieWebIdentity, resolveMovieWebSources } from './movie-web-providers.js';
 import { isAdminAuthorized, redactDiagnosticText, redactDiagnosticUrl, redactDiagnosticValue, redactMintPath } from './diagnostics.js';
 import { searchArchive, getArchiveTitle, resolveArchive } from './archive-org.js';
 import { searchOpenMedia, getOpenMediaTitle, resolveOpenMedia, isOpenMediaId } from './open-media-sources.js';
@@ -21,7 +22,7 @@ import { registerLiveAlerts, startLiveAlerts } from './live-alerts.js';
 import { parseLiveChannelSources, getLiveChannelPlayback } from './live-video-sources.js';
 import { hasSubscription, registerPushRoutes, sendToEndpoint, sendToEndpoints } from './push-notifications.js';
 import { startAutomaticPush } from './auto-push.js';
-import { getNews, getNewsArticle, getNewsSitemapItems, rankNewsForQuery, startNewsRefresh } from './news-service.js';
+import { getNews, getNewsArticle, getNewsSitemapItems, startNewsRefresh } from './news-service.js';
 import { nextCampaign, recordCampaignEvent } from './first-party-campaigns.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -273,17 +274,18 @@ function mediaSearchScore(item, query) {
   const exact = title === normalized ? 120 : title.includes(normalized) ? 70 : 0;
   const type = String(item?.type || '').toLowerCase();
   const source = String(item?.source || '').toLowerCase();
+  const artworkBoost = item?.poster ? 18 : 0;
   const clipLike = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo|behind the scenes)\b/i.test(title);
   const clipPenalty = clipLike && type === 'movie' && !/openmovie|commons|archive/i.test(source) ? -160 : 0;
   const sourceBoost = /moviebox|dramachi|fourkhdhub/i.test(source) ? 8 : /archive|openmovie|commons|loc|nasa/i.test(source) ? 5 : 0;
-  return exact + hits * 18 + sourceBoost + clipPenalty;
+  return exact + hits * 18 + sourceBoost + artworkBoost + clipPenalty;
 }
 function rankMediaResults(items, query) {
   const CLIP = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo)\b/i;
   return [...items]
     .filter((item) => {
       if (!item?.id) return false;
-      if (item.isShort) return true;
+      if (item.isShort || /^wefeedshort:/i.test(String(item.id || ''))) return false;
       if (/openmovie|commons|archive|blender|loc|nasa/i.test(String(item.source || ''))) return true;
       if (String(item.type || '').toLowerCase() !== 'movie') return true;
       return !CLIP.test(String(item.title || ''));
@@ -303,11 +305,10 @@ function normalizeMediaIdentity(item) {
 
 app.get('/api/search', async (req) => {
   const { q, page } = z.object({ q: z.string().trim().min(1).max(100), page: z.coerce.number().int().min(1).max(50).default(1) }).parse(req.query);
-  const [coreResult, archiveResult, openMediaResult, newsResult] = await Promise.allSettled([core.search(q, page), searchArchive(q, page), searchOpenMedia(q, page), getNews({ category: 'football', limit: 60 })]);
+  const [coreResult, archiveResult, openMediaResult] = await Promise.allSettled([core.search(q, page), searchArchive(q, page), searchOpenMedia(q, page)]);
   const archiveItems = archiveResult.status === 'fulfilled' ? archiveResult.value : [];
   const openMediaItems = openMediaResult.status === 'fulfilled' ? openMediaResult.value : [];
-  const freshNews = newsResult.status === 'fulfilled' ? newsResult.value.items : [];
-  if (coreResult.status === 'rejected' && !archiveItems.length && !openMediaItems.length && !freshNews.length) throw coreResult.reason;
+  if (coreResult.status === 'rejected' && !archiveItems.length && !openMediaItems.length) throw coreResult.reason;
   const base = coreResult.status === 'fulfilled' ? coreResult.value : { results: [], page, hasMore: false };
   const seen = new Set();
   const results = rankMediaResults([...(base.results || []), ...archiveItems, ...openMediaItems].map(normalizeMediaIdentity).filter((item) => {
@@ -315,17 +316,7 @@ app.get('/api/search', async (req) => {
     seen.add(item.id);
     return true;
   }), q);
-  const queryWords = q.toLowerCase().split(/\s+/).filter((word) => word.length > 2);
-  const news = rankNewsForQuery(freshNews.filter((item) => queryWords.some((word) => `${item.title} ${item.summary}`.toLowerCase().includes(word))), q).slice(0, 10);
-  const related = [...new Set([`${q} news`, `${q} latest`, `${q} profile`, `${q} official website`])];
-  const searchUrl = (site, extra = '') => `https://www.google.com/search?q=${encodeURIComponent(`${q}${extra} ${site}`.trim())}`;
-  const web = [
-    { kind: 'Web', source: 'Google', title: `Search the web for ${q}`, url: searchUrl('') , description: 'Open broader web results for this query.' },
-    { kind: 'Knowledge', source: 'Wikipedia', title: `${q} — Wikipedia`, url: `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(q)}`, description: 'Look for an encyclopedia profile and background.' },
-    { kind: 'Social', source: 'Instagram', title: `${q} on Instagram`, url: searchUrl('Instagram'), description: 'Search Instagram results; verify the account before treating it as official.' },
-    { kind: 'Social', source: 'X', title: `${q} on X`, url: searchUrl('X'), description: 'Search public posts and profiles on X.' },
-  ];
-  return { ...base, results, page, hasMore: Boolean(base.hasMore || archiveItems.length >= 20 || openMediaItems.length >= 20), news, related, web };
+  return { ...base, results, page, hasMore: Boolean(base.hasMore || archiveItems.length >= 20 || openMediaItems.length >= 20) };
 });
 
 function publicHttpsUrl(value) {
@@ -464,12 +455,31 @@ app.get('/api/title/:id', async (req) => {
 async function resolveMedia(b, req, trace = null) {
   let r;
   let coreError;
+  let corePending = null;
   const isArchive = b.id.startsWith('archive:');
   const isOpenMedia = isOpenMediaId(b.id);
+  const { imdbId, tmdbId } = parseMovieWebIdentity(b.id);
   if (trace) Object.assign(trace, { stage: 'provider_resolve', providerCandidates: [], winnerMintResult: null });
   const scraperPromise = isArchive || isOpenMedia
     ? Promise.resolve({ streams: [], rejected: [] })
     : runAuthorizedScraper(b.id, b.episode ? 'series' : 'movie', b.episode);
+  const movieWebPromise = isArchive || isOpenMedia || (!imdbId && !tmdbId)
+    ? Promise.resolve({ streams: [], provider: null, subtitles: [] })
+    : (async () => {
+      try {
+        const metadata = await Promise.race([
+          core.title(b.id),
+          new Promise((resolve) => setTimeout(() => resolve(null), 7000)),
+        ]);
+        if (!metadata) return { streams: [], provider: null, subtitles: [], reason: 'title_metadata_timeout' };
+        return resolveMovieWebSources({ id: b.id, title: metadata.title, year: metadata.year, type: metadata.type || 'movie', episode: b.episode });
+      } catch {
+        return { streams: [], provider: null, subtitles: [], reason: 'title_metadata_unavailable' };
+      }
+    })();
+  const corePromise = isArchive || isOpenMedia
+    ? null
+    : core.resolve(b.id, b.episode, b.resolution ?? undefined).then((value) => ({ value }), (error) => ({ error }));
 
   if (isArchive) {
     try {
@@ -499,21 +509,33 @@ async function resolveMedia(b, req, trace = null) {
       throw new CoreClientError(404, 'open_media_item_unavailable', 'The authorized source item or its downloadable media is unavailable.');
     }
   } else {
-    try { r = await core.resolve(b.id, b.episode, b.resolution ?? undefined); } catch (err) {
-      coreError = err;
-      const clean = (v) => String(v || '').replace(/https?:\/\/\S+/g, '[url]').slice(0, 400);
-      lastErrors.unshift({ at: new Date().toISOString(), name: err?.name, status: err?.statusCode || err?.status, message: clean(err?.message), kind: err?.kind, cause: clean(err?.cause?.message || err?.cause) });
-      lastErrors.length = Math.min(lastErrors.length, 8);
-    }
+    const firstCore = await Promise.race([corePromise, new Promise((resolve) => setTimeout(() => resolve(null), 3500))]);
+    if (firstCore?.value) r = firstCore.value;
+    else if (firstCore?.error) coreError = firstCore.error;
+    else corePending = corePromise;
   }
 
-  const scraped = await scraperPromise;
+  const sourceWaitMs = r ? 3500 : 10000;
+  const [scraped, movieWeb] = await Promise.all([
+    Promise.race([scraperPromise, new Promise((resolve) => setTimeout(() => resolve({ streams: [], rejected: ['configured source timeout'] }), Math.min(sourceWaitMs, 7000)))]),
+    Promise.race([movieWebPromise, new Promise((resolve) => setTimeout(() => resolve({ streams: [], provider: null, subtitles: [], reason: 'movie-web provider timeout' }), sourceWaitMs))]),
+  ]);
+  if (!r && corePending) {
+    const hasProviderCandidate = Boolean(scraped.streams.length || movieWeb.streams.length);
+    const coreOutcome = await Promise.race([corePending, new Promise((resolve) => setTimeout(() => resolve(null), hasProviderCandidate ? 1200 : 12000))]);
+    if (coreOutcome?.value) r = coreOutcome.value;
+    else if (coreOutcome?.error) coreError = coreOutcome.error;
+  }
   const coreCandidates = r?.candidates || (r?.url ? [{ url: r.url, kind: r.kind, headers: r.headers }] : []);
-  const sourceCandidates = [...coreCandidates, ...scraped.streams.map((stream) => ({ ...stream, headers: stream.headers || {} }))];
+  const sourceCandidates = [
+    ...movieWeb.streams,
+    ...scraped.streams.map((stream) => ({ ...stream, provider: stream.provider || stream.source || 'Configured add-on', headers: stream.headers || {} })),
+    ...coreCandidates.map((candidate) => ({ ...candidate, provider: candidate.provider || r?.provider || (isArchive ? 'Internet Archive' : isOpenMedia ? 'Open-media source' : 'Free Heart core'), resolution: candidate.resolution || r?.selectedResolution || null })),
+  ];
   if (trace) {
     trace.providerCandidates = sourceCandidates.map((candidate, index) => ({
       order: index + 1,
-      provider: String(candidate.provider || candidate.source || r?.provider || (index < coreCandidates.length ? (isArchive ? 'archive' : isOpenMedia ? 'open-media' : b.id.split(':', 1)[0] || 'core') : 'authorized-stremio-addon')),
+      provider: String(candidate.provider || candidate.source || 'Unknown source'),
       kind: String(candidate.kind || 'file'),
       rawUrl: redactDiagnosticUrl(candidate.url),
       ffprobe: null,
@@ -531,16 +553,28 @@ async function resolveMedia(b, req, trace = null) {
   const allowShortMedia = isArchive || isOpenMedia || /^wefeedshort:/i.test(b.id);
   req.log.info({ wanted: b.resolution, selected: r?.selectedResolution, kind: r?.kind, coreCandidates: r?.candidates?.length || 0, authorizedCandidates: scraped.streams.length, archive: isArchive, openMedia: isOpenMedia }, 'resolve debug');
   if (trace) trace.stage = 'runtime_verification';
-  const checks = await Promise.all(sourceCandidates.map(async (candidate, index) => ({
-    candidate,
-    valid: await passesRuntimeCheck(candidate, r?.expectedDurationSeconds, allowShortMedia, trace?.providerCandidates[index] || null),
-  })));
+  const checks = [];
+  const probeLimit = Math.min(sourceCandidates.length, 9);
+  for (let offset = 0; offset < probeLimit; offset += 3) {
+    const batch = sourceCandidates.slice(offset, Math.min(offset + 3, probeLimit));
+    const batchChecks = await Promise.all(batch.map(async (candidate, batchIndex) => {
+      const index = offset + batchIndex;
+      return {
+        candidate,
+        valid: await passesRuntimeCheck(candidate, r?.expectedDurationSeconds, allowShortMedia, trace?.providerCandidates[index] || null),
+      };
+    }));
+    checks.push(...batchChecks);
+    if (checks.filter((item) => item.valid).length >= 3) break;
+  }
   const checkedCandidates = checks.filter((item) => item.valid).map((item) => item.candidate);
   if (!checkedCandidates.length) throw new CoreClientError(502, 'no_verified_media', 'No source passed video and runtime verification; short ad or interstitial clips were rejected.');
   if (trace) trace.stage = 'minting';
   const candidates = checkedCandidates.map((candidate) => ({
     kind: candidate.kind,
-    stream: mintSmart(candidate.url, candidate.headers, candidate.kind, r?.selectedResolution || 0, b.resolution ?? null, r?.expectedDurationSeconds ?? null),
+    source: candidate.provider || candidate.source || 'Unknown source',
+    quality: candidate.resolution || null,
+    stream: mintSmart(candidate.url, candidate.headers, candidate.kind, candidate.resolution || 0, b.resolution ?? null, r?.expectedDurationSeconds ?? null),
   }));
   const withDownloads = candidates.map((candidate) => ({
     ...candidate,
@@ -560,13 +594,14 @@ async function resolveMedia(b, req, trace = null) {
     } : null;
   }
   return {
-    kind: r?.kind || candidates[0]?.kind || 'file',
+    kind: candidates[0]?.kind || r?.kind || 'file',
+    source: candidates[0]?.source || r?.provider || 'Source provider',
     stream: withDownloads[0]?.stream || mint(sourceCandidates[0].url, sourceCandidates[0].headers),
     download: withDownloads[0]?.download || withDownloads[0]?.stream,
     candidates: withDownloads,
-    subtitles: (r?.subtitles || []).map((subtitle) => ({ lang: subtitle.lang, label: subtitle.label, src: mint(subtitle.url, r.headers) })),
-    resolutions: r?.resolutions || [],
-    selectedResolution: r?.selectedResolution || 0,
+    subtitles: [...(r?.subtitles || []), ...(movieWeb.subtitles || [])].map((subtitle) => ({ lang: subtitle.lang, label: subtitle.label, src: mint(subtitle.url, subtitle.headers || r?.headers) })),
+    resolutions: [...new Set([...(r?.resolutions || []), ...candidates.map((candidate) => candidate.quality).filter((height) => Number.isInteger(height) && height > 0)])].sort((a, b) => b - a),
+    selectedResolution: candidates[0]?.quality || r?.selectedResolution || 0,
   };
 }
 
@@ -997,7 +1032,7 @@ app.get('/api/audio/news', async (req, reply) => {
     return { feed: requested, updatedAt: new Date().toISOString(), sources: [...new Set(groups.map((group) => group.source).filter(Boolean))].join(', '), items };
   } catch { return reply.code(502).send({ error: 'news_unavailable', message: 'The news desk could not refresh its sources right now.' }); }
 });
-app.get('/news/item/:id', async (req, reply) => {
+app.get('/retired/news/item/:id', async (req, reply) => {
   const item = getNewsArticle(req.params.id);
   if (!item) return reply.code(404).type('text/html').send(await seoIndex({ title: 'News story not found — free❤️‍🔥', description: 'This news story is no longer in the verified news index.', pathName: `/news/item/${encodeURIComponent(req.params.id)}`, body: '<section class="seo-intro"><h1>News story not found</h1><p>Return to the latest news.</p><p><a href="/news">Latest news</a></p></section>' }));
   const description = String(item.summary || `Latest ${item.category} report from ${item.source}.`).slice(0, 155);
@@ -1010,7 +1045,7 @@ app.get('/news/item/:id', async (req, reply) => {
   const schema = { '@context': 'https://schema.org', '@type': 'NewsArticle', headline: item.title, image: item.image ? [item.image] : undefined, datePublished: item.publishedAt, dateModified: item.fetchedAt, author: { '@type': 'Organization', name: item.source }, publisher: { '@type': 'Organization', name: 'free❤️‍🔥' }, mainEntityOfPage: `${PUBLIC_SITE_URL || ''}/news/item/${encodeURIComponent(item.id)}` };
   return reply.type('text/html').send(await seoIndex({ title: `${item.title} — free❤️‍🔥`, description, pathName: `/news/item/${encodeURIComponent(item.id)}`, body, schema }));
 });
-app.get('/news', async (req, reply) => {
+app.get('/retired/news', async (req, reply) => {
   const feed = NEWS_FEEDS[req.query?.feed] ? String(req.query.feed) : 'football';
   let data; try { data = await footballNews(feed); } catch { data = { source: 'configured RSS sources', feed, items: [] }; }
   const tabs = Object.keys(NEWS_FEEDS).map((key) => `<a href="/news?feed=${key}" style="padding:6px 12px;border-radius:99px;border:1px solid #888;text-decoration:none;color:inherit;${key === feed ? 'background:#d6303e;color:#fff;border-color:#d6303e;' : ''}">${key}</a>`).join(' ');
@@ -1037,7 +1072,7 @@ async function seoIndex({ title, description, pathName = '/', body, schema } = {
 }
 
 app.get('/', async (_req, reply) => reply.type('text/html').send(await seoIndex()));
-app.get('/about', async (_req, reply) => reply.type('text/html').send(await seoIndex({ title: 'About free❤️‍🔥 — Private offline playback and Clip Studio', description: 'Learn how free❤️‍🔥 supports streaming, private offline playback, browser-based clipping, and AI captions.', pathName: '/about', body: '<section class="seo-intro"><span class="eyebrow">About free❤️‍🔥</span><h1>Stories, on your terms.</h1><p>Free❤️‍🔥 is a mobile-friendly streaming PWA with browser-private downloads, subtitles, a VLC-style player, and Clip Studio for short-form edits and AI captions.</p><p><a href="/">Back to search</a></p></section>' })));
+app.get('/about', async (_req, reply) => reply.type('text/html').send(await seoIndex({ title: 'About Free Heart — Film library', description: 'Learn how Free Heart searches film catalogues, reports playback sources, and keeps your personal library on this device.', pathName: '/about', body: '<section class="seo-intro"><span class="eyebrow">About Free Heart</span><h1>Find it. Check the source. Press play.</h1><p>Free Heart is a focused movie and series catalogue with a source-aware player. A poster or title record does not promise that every stream is online.</p><p>Continue Watching and My List are stored in this browser only; they are not synced between accounts or devices.</p><p><a href="/#/">Back to the film library</a></p></section>' })));
 app.get('/title/:id', async (req, reply) => {
   try {
     const parsedId = Id.parse(req.params.id);
@@ -1047,7 +1082,7 @@ app.get('/title/:id', async (req, reply) => {
         ? await getArchiveTitle(parsedId.slice('archive:'.length))
         : await core.title(parsedId);
     const title = String(data.title || 'Watch this title');
-    const description = String(data.overview || `Watch ${title} online with free❤️‍🔥.`).slice(0, 155);
+    const description = String(data.overview || `View title details and check available playback sources for ${title} in Free Heart.`).slice(0, 155);
     const id = encodeURIComponent(req.params.id);
     const poster = [data.poster, data.posterUrl, data.image, data.backdrop].find((value) => /^https:\/\//i.test(String(value || '')));
     const body = `<article class="seo-intro"><span class="eyebrow">${htmlEscape(data.type || 'Title')}</span><h1>${htmlEscape(title)}</h1>${poster ? `<img src="${htmlEscape(poster)}" alt="${htmlEscape(title)} poster" width="342" height="513" style="max-width:100%;height:auto;border-radius:14px;object-fit:cover">` : ''}<p>${htmlEscape(description)}</p><p><a href="/#/title/${id}">Open ${htmlEscape(title)} in free❤️‍🔥</a></p></article>`;
@@ -1057,8 +1092,8 @@ app.get('/title/:id', async (req, reply) => {
   } catch { return reply.code(404).type('text/html').send(await seoIndex({ title: 'Title not found — free❤️‍🔥', description: 'This title could not be found.', pathName: `/title/${encodeURIComponent(req.params.id)}`, body: '<section class="seo-intro"><h1>Title not found</h1><p>Try another search.</p><p><a href="/">Return to free❤️‍🔥</a></p></section>' })); }
 });
 app.get('/robots.txt', async (_req, reply) => {
-  const sitemap = PUBLIC_SITE_URL ? `\nSitemap: ${PUBLIC_SITE_URL}/sitemap.xml\nSitemap: ${PUBLIC_SITE_URL}/news-sitemap.xml` : '';
-  return reply.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\nDisallow: /downloads${sitemap}\n`);
+  const sitemap = PUBLIC_SITE_URL ? `\nSitemap: ${PUBLIC_SITE_URL}/sitemap.xml` : '';
+  return reply.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\nDisallow: /downloads\nDisallow: /news\n${sitemap}\n`);
 });
 async function publicMovieUrls() {
   const responses = await Promise.allSettled(['popular', 'trending', 'latest movies'].map((query) => core.search(query, 1)));
@@ -1067,7 +1102,7 @@ async function publicMovieUrls() {
   const lawfulSamples = ['archive:BigBuckBunny_124', 'commons:20022660', 'openmovie:77900952', 'blender:1065', 'loc:00694131', 'nasa:KSC-19850101-MH-NAS01-0001-Apollo_11_Buzz_Aldrin_Experts-B_2141'].map((id) => ({ id }));
   return [...providerItems, ...lawfulSamples].filter((item) => item?.id && !seen.has(String(item.id)) && seen.add(String(item.id))).slice(0, 505).map((item) => `/title/${encodeURIComponent(item.id)}`);
 }
-app.get('/news-sitemap.xml', async (_req, reply) => {
+app.get('/retired-news-sitemap.xml', async (_req, reply) => {
   if (!PUBLIC_SITE_URL) return reply.code(503).type('text/plain').send('Set PUBLIC_SITE_URL before exposing a news sitemap.');
   try { await footballNews('football'); } catch { /* serve the last persisted set */ }
   const urls = getNewsSitemapItems().slice(0, 1000).map((item) => `<url><loc>${xmlEscape(`${PUBLIC_SITE_URL}/news/item/${encodeURIComponent(item.id)}`)}</loc><news:news><news:publication><news:name>free❤️‍🔥</news:name><news:language>en</news:language></news:publication><news:publication_date>${xmlEscape(item.publishedAt)}</news:publication_date><news:title>${xmlEscape(item.title)}</news:title></news:news></url>`).join('');
@@ -1076,8 +1111,7 @@ app.get('/news-sitemap.xml', async (_req, reply) => {
 app.get('/sitemap.xml', async (_req, reply) => {
   if (!PUBLIC_SITE_URL) return reply.code(503).type('text/plain').send('Set PUBLIC_SITE_URL before exposing a sitemap.');
   let movieUrls = []; try { movieUrls = await publicMovieUrls(); } catch { /* keep static URLs available */ }
-  const newsUrls = getNewsSitemapItems().map((item) => `/news/item/${encodeURIComponent(item.id)}`);
-  const urls = ['/', '/about', '/news', ...movieUrls, ...newsUrls].filter((url, index, list) => list.indexOf(url) === index);
+  const urls = ['/', '/about', ...movieUrls].filter((url, index, list) => list.indexOf(url) === index);
   const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u) => `<url><loc>${xmlEscape(`${PUBLIC_SITE_URL}${u}`)}</loc><changefreq>${u === '/' ? 'daily' : u.startsWith('/news') ? 'hourly' : 'weekly'}</changefreq></url>`).join('')}</urlset>`;
   return reply.type('application/xml').send(xml);
 });

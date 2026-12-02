@@ -1,3 +1,6 @@
 node_modules
 .env
 core/target
+server/data/vapid-keys.json
+data/vapid-keys.json
+data/news-items.json

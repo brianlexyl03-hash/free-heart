@@ -69,20 +69,20 @@ function item(id, title, year, poster, source, rights, extra = {}) {
 async function searchCommons(query, page) {
   const q = `${queryText(query)} filetype:video`;
   const url = new URL('https://commons.wikimedia.org/w/api.php');
-  url.search = new URLSearchParams({ action: 'query', format: 'json', generator: 'search', gsrsearch: q, gsrnamespace: '6', gsrlimit: '20', gsroffset: String((pageNumber(page) - 1) * 20), prop: 'imageinfo', iiprop: 'url|descriptionurl|mime|size|width|height|duration|mediatype|extmetadata' });
+  url.search = new URLSearchParams({ action: 'query', format: 'json', generator: 'search', gsrsearch: q, gsrnamespace: '6', gsrlimit: '20', gsroffset: String((pageNumber(page) - 1) * 20), prop: 'imageinfo', iiprop: 'url|descriptionurl|mime|size|width|height|duration|mediatype|extmetadata', iiurlwidth: '480' });
   const data = await json(url);
   return Object.values(data?.query?.pages || {}).map((p) => {
     const info = p.imageinfo?.[0]; const meta = info?.extmetadata || {};
     const mime = String(info?.mime || ''); const license = clean(meta.LicenseShortName?.value || meta.UsageTerms?.value);
     if (!info?.url || !VIDEO_MIME.test(mime) || !isCommerciallyReusableLicense(license)) return null;
-    return item(String(p.pageid), String(p.title || '').replace(/^File:/, ''), meta.DateTimeOriginal?.value, '', 'commons', license, { canonicalUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}`, rightsUrl: meta.LicenseUrl?.value || 'https://commons.wikimedia.org/wiki/Commons:Licensing', attribution: meta.Attribution?.value || meta.Artist?.value || null, quality: technicalInfo(info) });
+    return item(String(p.pageid), String(p.title || '').replace(/^File:/, ''), meta.DateTimeOriginal?.value, info.thumburl || '', 'commons', license, { canonicalUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}`, rightsUrl: meta.LicenseUrl?.value || 'https://commons.wikimedia.org/wiki/Commons:Licensing', attribution: meta.Attribution?.value || meta.Artist?.value || null, quality: technicalInfo(info) });
   }).filter(Boolean);
 }
 async function commonsTitle(pageid) {
-  const data = await json(`https://commons.wikimedia.org/w/api.php?action=query&format=json&pageids=${encodeURIComponent(pageid)}&prop=imageinfo&iiprop=url%7Cdescriptionurl%7Cmime%7Csize%7Cwidth%7Cheight%7Cduration%7Cextmetadata`);
+  const data = await json(`https://commons.wikimedia.org/w/api.php?action=query&format=json&pageids=${encodeURIComponent(pageid)}&prop=imageinfo&iiprop=url%7Cdescriptionurl%7Cmime%7Csize%7Cwidth%7Cheight%7Cduration%7Cextmetadata&iiurlwidth=720`);
   const p = Object.values(data?.query?.pages || {})[0]; const info = p?.imageinfo?.[0]; const meta = info?.extmetadata || {};
   if (!info?.url || !VIDEO_MIME.test(String(info.mime || '')) || !isCommerciallyReusableLicense(meta.LicenseShortName?.value || meta.UsageTerms?.value)) throw new Error('Commons item has no approved per-file license');
-  return { ...item(String(pageid), String(p.title || '').replace(/^File:/, ''), meta.DateTimeOriginal?.value, '', 'commons', meta.LicenseShortName?.value || meta.UsageTerms?.value, { canonicalUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}`, rightsUrl: meta.LicenseUrl?.value || 'https://commons.wikimedia.org/wiki/Commons:Licensing', attribution: meta.Attribution?.value || meta.Artist?.value || null, quality: technicalInfo(info) }), overview: clean(meta.ImageDescription?.value) || null, episodes: [], media: [{ url: info.url.split('?')[0], kind: kind(info.url), headers: { referer: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}` } }] };
+  return { ...item(String(pageid), String(p.title || '').replace(/^File:/, ''), meta.DateTimeOriginal?.value, info.thumburl || '', 'commons', meta.LicenseShortName?.value || meta.UsageTerms?.value, { canonicalUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}`, rightsUrl: meta.LicenseUrl?.value || 'https://commons.wikimedia.org/wiki/Commons:Licensing', attribution: meta.Attribution?.value || meta.Artist?.value || null, quality: technicalInfo(info) }), overview: clean(meta.ImageDescription?.value) || null, episodes: [], media: [{ url: info.url.split('?')[0], kind: kind(info.url), headers: { referer: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title || '')}` } }] };
 }
 
 async function searchLoc(query, page) {
