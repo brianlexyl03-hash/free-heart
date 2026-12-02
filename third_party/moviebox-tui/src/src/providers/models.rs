@@ -19,12 +19,13 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
-    pub const ENABLED: [Self; 5] = [
+    pub const ENABLED: [Self; 6] = [
         Self::MovieBox,
         Self::FourKHdHub,
         Self::Dramachi,
         Self::BdixCircleFtp,
         Self::BdixDhakaFlix,
+        Self::Addons,
     ];
 
     pub const fn cache_key(self) -> &'static str {

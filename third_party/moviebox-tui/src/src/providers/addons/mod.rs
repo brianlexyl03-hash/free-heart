@@ -57,9 +57,6 @@ impl Provider for AddonClient {
             if let Ok(series) = series_res {
                 combined.extend(series);
             }
-            if !combined.is_empty() {
-                break;
-            }
         }
 
         let mut seen = std::collections::HashSet::new();

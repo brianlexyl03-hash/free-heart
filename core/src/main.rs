@@ -348,6 +348,14 @@ async fn provider_releases(
             .episode_streams(subject_id, season, episode)
             .await
             .map_err(ProviderError::from),
+        ProviderKind::BdixCircleFtp => service
+            .circleftp_client
+            .episode_streams(subject_id, season, episode)
+            .await,
+        ProviderKind::BdixDhakaFlix => service
+            .dhakaflix_client
+            .episode_streams(subject_id, season, episode)
+            .await,
         ProviderKind::Addons => {
             let configured = moviebox_tui::config::load_addons();
             let (releases, _blocked_sources) = moviebox_tui::providers::addons::aggregate_streams(
@@ -401,7 +409,12 @@ async fn fallback_movie_releases(
     season: usize,
     episode: usize,
 ) -> Result<(ProviderKind, String, Vec<Release>), ProviderError> {
-    let mut providers = vec![ProviderKind::FourKHdHub, ProviderKind::Dramachi];
+    let mut providers = vec![
+        ProviderKind::FourKHdHub,
+        ProviderKind::Dramachi,
+        ProviderKind::BdixCircleFtp,
+        ProviderKind::BdixDhakaFlix,
+    ];
     if addon_sources::enabled() {
         providers.push(ProviderKind::Addons);
     }
@@ -550,6 +563,8 @@ async fn search(
         ProviderKind::MovieBox,
         ProviderKind::FourKHdHub,
         ProviderKind::Dramachi,
+        ProviderKind::BdixCircleFtp,
+        ProviderKind::BdixDhakaFlix,
     ];
     if addon_sources::enabled() {
         providers.push(ProviderKind::Addons);
