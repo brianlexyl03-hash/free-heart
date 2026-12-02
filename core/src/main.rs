@@ -409,7 +409,12 @@ async fn fallback_movie_releases(
     season: usize,
     episode: usize,
 ) -> Result<(ProviderKind, String, Vec<Release>), ProviderError> {
-    let mut providers = vec![ProviderKind::FourKHdHub, ProviderKind::Dramachi, ProviderKind::BdixCircleFtp, ProviderKind::BdixDhakaFlix];
+    let mut providers = vec![
+        ProviderKind::FourKHdHub,
+        ProviderKind::Dramachi,
+        ProviderKind::BdixCircleFtp,
+        ProviderKind::BdixDhakaFlix,
+    ];
     if addon_sources::enabled() {
         providers.push(ProviderKind::Addons);
     }
