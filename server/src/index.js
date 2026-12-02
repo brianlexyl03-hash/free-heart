@@ -554,7 +554,9 @@ async function resolveMedia(b, req, trace = null) {
   req.log.info({ wanted: b.resolution, selected: r?.selectedResolution, kind: r?.kind, coreCandidates: r?.candidates?.length || 0, authorizedCandidates: scraped.streams.length, archive: isArchive, openMedia: isOpenMedia }, 'resolve debug');
   if (trace) trace.stage = 'runtime_verification';
   const checks = [];
-  const probeLimit = Math.min(sourceCandidates.length, 9);
+  // Exhaust every candidate until three playable mirrors are found; a hard nine-source cap
+  // could discard a valid later mirror and falsely mark an otherwise playable title unavailable.
+  const probeLimit = sourceCandidates.length;
   for (let offset = 0; offset < probeLimit; offset += 3) {
     const batch = sourceCandidates.slice(offset, Math.min(offset + 3, probeLimit));
     const batchChecks = await Promise.all(batch.map(async (candidate, batchIndex) => {
