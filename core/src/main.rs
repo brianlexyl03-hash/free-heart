@@ -500,7 +500,7 @@ fn public_domain_demo_release() -> Release {
     Release {
         provider: ProviderKind::Addons,
         filename: "Big Buck Bunny — open-licensed playback test.mp4".to_string(),
-        quality: Some("1080p".to_string()),
+        quality: Some("360p".to_string()),
         codec: Some("H.264".to_string()),
         language: Some("English".to_string()),
         size_bytes: None,
@@ -508,14 +508,14 @@ fn public_domain_demo_release() -> Release {
         episode: None,
         mirrors: vec![
             SourceMirror {
-                label: "Open film demo · Google sample mirror".to_string(),
-                resolver_url: "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4".to_string(),
+                label: "Open film demo · Blender 360p".to_string(),
+                resolver_url: "https://video.blender.org/object-storage/web_videos/6402b77c-b61f-4a06-96ca-c8420a2becf4-360.mp4".to_string(),
                 headers: Vec::new(),
                 direct_file: true,
             },
             SourceMirror {
-                label: "Open film demo · Stremio public-domain mirror".to_string(),
-                resolver_url: "http://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4".to_string(),
+                label: "Open film demo · Blender 240p fallback".to_string(),
+                resolver_url: "https://video.blender.org/object-storage/web_videos/6402b77c-b61f-4a06-96ca-c8420a2becf4-240.mp4".to_string(),
                 headers: Vec::new(),
                 direct_file: true,
             },
@@ -697,9 +697,9 @@ fn open_film_demo_resolve_response() -> Option<ResolveResponse> {
         headers: first.headers.clone(),
         candidates,
         subtitles: Vec::new(),
-        resolutions: vec![1080],
+        resolutions: vec![360],
         expected_duration_seconds: None,
-        selected_resolution: 1080,
+        selected_resolution: 360,
     })
 }
 

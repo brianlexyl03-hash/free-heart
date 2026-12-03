@@ -6,6 +6,7 @@ test('maps archive movie documents to Free Heart movie cards', () => {
   assert.deepEqual(mapArchiveDoc({ identifier: 'sample_film', title: 'Sample Film', year: 1931 }), {
     id: 'archive:sample_film', title: 'Sample Film', year: '1931',
     poster: 'https://archive.org/services/img/sample_film', type: 'movie',
+    collections: [], runtimeSeconds: null,
     rights: 'Internet Archive item-level rights/license review required; verify before redistribution.',
     rightsStatus: 'review-required',
     rightsBasis: 'item-level Internet Archive metadata; uploader rights are not independently verified',
@@ -30,19 +31,21 @@ test('selects direct video files and excludes private/derivative/torrent files',
   assert.deepEqual(files.map((file) => file.name), ['movie_1080p.mp4', 'movie_360p.mp4']);
 });
 
-test('searches Archive.org and maps result documents', async () => {
+test('searches only feature-film records and maps runtime metadata', async () => {
   const fetcher = async (url) => {
     assert.match(String(url), /advancedsearch\.php/);
-    assert.equal(new URL(url).searchParams.get('q'), 'mediatype:movies AND title:(\"Big Buck Bunny\")');
-    return { ok: true, json: async () => ({ response: { docs: [{ identifier: 'bbb', title: 'Big Buck Bunny', year: 2008 }] } }) };
+    assert.equal(new URL(url).searchParams.get('q'), 'mediatype:movies AND collection:feature_films AND title:("Big Buck Bunny")');
+    return { ok: true, json: async () => ({ response: { docs: [{ identifier: 'bbb', title: 'Big Buck Bunny', year: 2008, collection: ['feature_films'], runtime: '1:20:00' }] } }) };
   };
   const result = await searchArchive('Big Buck Bunny', 1, fetcher);
   assert.equal(result[0].id, 'archive:bbb');
+  assert.deepEqual(result[0].collections, ['feature_films']);
+  assert.equal(result[0].runtimeSeconds, 4800);
 });
 
 test('removes Lucene operators from user search text', async () => {
   const fetcher = async (url) => {
-    assert.equal(new URL(url).searchParams.get('q'), 'mediatype:movies AND title:(\"film OR mediatype audio\")');
+    assert.equal(new URL(url).searchParams.get('q'), 'mediatype:movies AND collection:feature_films AND title:("film OR mediatype audio")');
     return { ok: true, json: async () => ({ response: { docs: [] } }) };
   };
   await searchArchive('film) OR mediatype:audio:*', 1, fetcher);

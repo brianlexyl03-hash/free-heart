@@ -3,6 +3,7 @@
 // Only container / audio / HEVC-tag problems are fixed by remuxing. A video problem needs a transcode.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { guardStreamStartup } from './streaming.js';
 
 const SAFE_AUDIO = new Set(['aac', 'mp3']);            // always fine in MP4 for browsers
 const COPY_IN_MP4 = new Set(['aac', 'mp3', 'ac3', 'eac3']); // can be stream-copied into MP4
@@ -157,7 +158,14 @@ export function registerRemux(app, { tokens, TTL }) {
     let done = false;
     const end = () => { if (!done) { done = true; active -= 1; } try { ff.kill('SIGKILL'); } catch {} };
     ff.on('error', end); ff.on('close', end); reply.raw.on('close', end);
+    const startup = await guardStreamStartup(ff.stdout, Number(process.env.STREAM_START_TIMEOUT_MS) || 15_000);
+    if (!startup.ok) {
+      end();
+      req.log.warn({ reason: startup.reason, mode: plan.mode }, 'remux produced no media bytes');
+      const status = startup.reason === 'timeout' ? 504 : 502;
+      return reply.code(status).send({ error: 'remux_start_failed', message: 'The source did not produce playable media bytes. Choose another source or try again.' });
+    }
     reply.header('content-type', 'video/mp4').header('cache-control', 'no-store').header('x-accel-buffering', 'no');
-    return reply.send(ff.stdout);
+    return reply.send(startup.stream);
   });
 }

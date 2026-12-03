@@ -6,11 +6,21 @@ const providers = makeProviders({
   consistentIpForRequests: true,
 });
 
-export function parseMovieWebIdentity(value) {
+export function parseMovieWebIdentity(value, metadata = {}) {
   const id = String(value || '');
-  const imdbId = id.match(/tt\d{6,10}/i)?.[0] || undefined;
+  const explicit = metadata && typeof metadata === 'object' ? metadata : {};
+  const sources = [explicit, explicit.ids, explicit.externalIds].filter((value) => value && typeof value === 'object');
+  const pick = (...keys) => {
+    for (const source of sources) for (const key of keys) {
+      const value = source[key];
+      if (value != null && String(value).trim()) return String(value).trim();
+    }
+    return '';
+  };
+  const imdbId = (id.match(/tt\d{6,10}/i)?.[0] || pick('imdbId', 'imdb_id', 'imdb')).match(/tt\d{6,10}/i)?.[0];
+  const explicitTmdb = pick('tmdbId', 'tmdb_id', 'tmdb');
   const tmdbMatch = id.match(/tmdb[-_:](?:movie[-_:])?(\d{1,10})/i);
-  const tmdbId = tmdbMatch?.[1] || undefined;
+  const tmdbId = explicitTmdb.match(/\d{1,10}/)?.[0] || tmdbMatch?.[1] || undefined;
   return { imdbId, tmdbId };
 }
 
@@ -54,13 +64,13 @@ export function mapMovieWebStream(stream, sourceId, providerName = sourceId) {
   return { streams, subtitles };
 }
 
-export async function resolveMovieWebSources({ id, title, year, type = 'movie', episode } = {}) {
+export async function resolveMovieWebSources({ id, title, year, type = 'movie', episode, metadata } = {}, providerApi = providers) {
   const name = String(title || '').trim();
   const mediaType = String(type || '').toLowerCase();
   if (!name || !['movie', 'film', 'feature'].includes(mediaType) || episode) {
     return { streams: [], provider: null, subtitles: [], reason: 'unsupported_media' };
   }
-  const { imdbId, tmdbId } = parseMovieWebIdentity(id);
+  const { imdbId, tmdbId } = parseMovieWebIdentity(id, metadata);
   if (!imdbId && !tmdbId) {
     return { streams: [], provider: null, subtitles: [], reason: 'movie_id_not_supported' };
   }
@@ -76,14 +86,14 @@ export async function resolveMovieWebSources({ id, title, year, type = 'movie', 
   let timer;
   try {
     const output = await Promise.race([
-      providers.runAll({ media }),
+      providerApi.runAll({ media }),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('movie-web provider timeout')), 20000);
         timer.unref?.();
       }),
     ]);
     if (!output?.stream) return { streams: [], provider: null, subtitles: [], reason: 'no_provider_result' };
-    const provider = providers.getMetadata(output.sourceId)?.name || output.sourceId || 'movie-web provider';
+    const provider = providerApi.getMetadata?.(output.sourceId)?.name || output.sourceId || 'movie-web provider';
     const mapped = mapMovieWebStream(output.stream, output.sourceId, provider);
     return { ...mapped, provider, reason: mapped.streams.length ? 'resolved' : 'unsupported_stream' };
   } catch (error) {

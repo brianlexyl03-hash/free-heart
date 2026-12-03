@@ -20,9 +20,15 @@ vm.runInContext(
 const rankMediaResults = helpers.rankMediaResults;
 const mediaSearchScore = helpers.mediaSearchScore;
 
-test('media ranking keeps lawful and series results, filters trailers and missing ids', () => {
+test('media ranking keeps broad catalogue results but filters clips and generic short uploads', () => {
   const items = [
-    { id: 'commons:1', title: 'Dune', type: 'movie', source: 'commons' },
+    { id: 'commons:1', title: 'Dune', type: 'movie', source: 'commons', quality: { durationSeconds: 900 } },
+    { id: 'commons:2', title: 'Dune trailer clip', type: 'movie', source: 'commons', quality: { durationSeconds: 900 } },
+    { id: 'commons:3', title: 'Dune', type: 'movie', source: 'commons' },
+    { id: 'archive:feature', title: 'Dune', type: 'movie', collections: ['feature_films'], runtimeSeconds: 7200 },
+    { id: 'archive:upload', title: 'Dune', type: 'movie', collections: ['opensource_movies'], runtimeSeconds: 7200 },
+    { id: 'openmovie:1', title: 'Dune Open Movie', type: 'movie', source: 'openmovie' },
+    { id: 'moviebox:core', title: 'Dune', source: 'moviebox' },
     { id: 'series:1', title: 'Dune: Prophecy', type: 'series', source: 'moviebox' },
     { id: 'trailer:1', title: 'X Trailer', type: 'movie', source: 'moviebox' },
     { title: 'Dune', type: 'movie', source: 'moviebox' },
@@ -31,7 +37,13 @@ test('media ranking keeps lawful and series results, filters trailers and missin
   const results = rankMediaResults(items, 'Dune');
   const ids = results.map((item) => item.id);
   assert.ok(ids.includes('commons:1'));
+  assert.ok(ids.includes('archive:feature'));
+  assert.ok(ids.includes('openmovie:1'));
+  assert.ok(ids.includes('moviebox:core'));
   assert.ok(ids.includes('series:1'));
+  assert.ok(!ids.includes('commons:2'));
+  assert.ok(!ids.includes('commons:3'));
+  assert.ok(!ids.includes('archive:upload'));
   assert.ok(!ids.includes('trailer:1'));
   assert.equal(results.some((item) => !item.id), false);
 });

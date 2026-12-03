@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/core.js && node --check src/music.js && node --check src/radio.js && node --check src/movie-web-providers.js",
+    "check": "node --check src/index.js && node --check src/core.js && node --check src/music.js && node --check src/radio.js && node --check src/movie-web-providers.js && node --check src/remux.js && node --check src/streaming.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

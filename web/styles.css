@@ -87,6 +87,8 @@
 .dl-chip{padding:5px 12px;border-radius:20px;background:#ffffff14;color:var(--muted);font-size:13px}.dl-chip b{color:#fff;font-size:16px}.dl-chip.live{background:#e5091433;color:#ffb3b8}.dl-chip.bad{background:#72252b66;color:#e8a5a9}
 .dl-summary small{display:block;margin:8px 0;color:var(--muted)}.dl-summary .actions{margin:6px 0 0}
 .progress{height:6px}.progress i{transition:width .3s ease}
+.progress.indeterminate i{width:35%!important;animation:progress-sweep 1.2s ease-in-out infinite alternate}
+@keyframes progress-sweep{from{transform:translateX(-100%)}to{transform:translateX(220%)}}
 .dl-row{align-items:center}.dl-main{flex:1;min-width:0}.dl-main b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dl-main .progress{margin-top:8px}
 .dl-pct{min-width:48px;text-align:right;font-weight:800;font-size:18px;font-variant-numeric:tabular-nums}
 .dl-row[data-status="done"] .dl-pct{color:#8bd4ae}.dl-row[data-status="error"] .dl-pct{color:#e8a5a9}

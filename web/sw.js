@@ -1,5 +1,5 @@
-const V = 'free-shell-v14';
-const SHELL = ['/', '/app.js', '/abr.js', '/player.js', '/maturity.js', '/library-state.mjs', '/caps.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
+const V = 'free-shell-v15';
+const SHELL = ['/', '/app.js', '/abr.js', '/player.js', '/clipper.js', '/ai-connectors.js', '/postiz.js', '/maturity.js', '/library-state.mjs', '/download-state.mjs', '/caps.js', '/styles.css', '/live.js', '/live.css', '/live-config.js', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 const DB_NAME = 'free-downloads-v1';
 const STORE = 'tasks';
 const MAX_ACTIVE = 3;
@@ -46,6 +46,21 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   const t = setTimeout(resolve, ms);
   signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
 });
+async function readDownloadChunk(reader, idleMs = 30000) {
+  let timer;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('No download bytes arrived for 30 seconds.')), idleMs); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+function downloadPercent(task) {
+  if (task?.status === 'done') return 100;
+  const total = Number(task?.total);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return Math.min(99, Math.max(0, Math.floor(((Number(task?.received) || 0) / total) * 100)));
+}
 
 // ---------- resolving a fresh stream token right before each download starts ----------
 async function resolveStream(task, signal) {
@@ -85,7 +100,7 @@ async function runDownload(task) {
   let lastSent = 0;
   const save = async (patch) => {
     t = { ...t, ...patch };
-    t.pct = t.status === 'done' ? 100 : t.total > 0 ? Math.min(99, Math.floor((t.received / t.total) * 100)) : null;
+    t.pct = downloadPercent(t);
     await putTask(t).catch(() => {});
     tellClients({ type: 'DOWNLOAD_UPDATE', task: t });
   };
@@ -110,10 +125,17 @@ async function runDownload(task) {
       let response = null;
       const candidate = candidates[candidateIndex] || { stream: resolved.stream, download: resolved.download };
       const downloadUrl = candidate.download || resolved.download || candidate.stream;
-      const verified = await verifyCandidate(downloadUrl, t.id, ac.signal).catch(() => false);
+      const verified = await verifyCandidate(candidate.stream || resolved.stream, t.id, ac.signal).catch(() => false);
       if (!verified) {
         if (candidateIndex + 1 < candidates.length) { candidateIndex += 1; continue; }
         throw new Error('Every available source failed media verification or returned an ad-only stream. Nothing was downloaded.');
+      }
+      if (candidate.kind === 'hls' && /\/api\/hls-download\//.test(downloadUrl)) {
+        const preflight = await fetch(downloadUrl, { method: 'HEAD', signal: ac.signal, cache: 'no-store' });
+        if (!preflight.ok || Number(preflight.headers.get('x-hls-first-segment-bytes')) < 8192) {
+          if (candidateIndex + 1 < candidates.length) { candidateIndex += 1; continue; }
+          throw new Error('The HLS playlist or first segment failed a bounded download check. Nothing was downloaded.');
+        }
       }
       try { response = await fetch(downloadUrl, { headers: existing > 0 ? { range: `bytes=${existing}-` } : {}, signal: ac.signal, credentials: 'same-origin' }); }
       catch (e) { if (ac.signal.aborted) throw e; }
@@ -152,7 +174,7 @@ async function runDownload(task) {
       if (existing > 0 && !partial) existing = 0; // server ignored Range: start over
       const cr = response.headers.get('content-range');
       const len = Number(response.headers.get('content-length')) || 0;
-      total = partial ? (Number((cr || '').split('/')[1]) || existing + len) : len;
+      total = partial ? (Number((cr || '').split('/')[1]) || 0) : len;
       { const ct = response.headers.get('content-type') || ''; lastCt = ct; if (/^video\//.test(ct)) type = ct; else if (!/^video\//.test(type)) type = 'video/mp4'; }
       let writable = await handle.createWritable({ keepExistingData: existing > 0 });
       if (existing > 0) await writable.seek(existing); else await writable.truncate(0);
@@ -161,7 +183,7 @@ async function runDownload(task) {
       let sinceCheckpoint = 0;
       try {
         for (;;) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readDownloadChunk(reader);
           if (done) break;
           await writable.write(value);
           received += value.length;
@@ -176,6 +198,7 @@ async function runDownload(task) {
         }
         await writable.close();
       } catch (e) {
+        await reader.cancel().catch(() => {});
         await writable.close().catch(() => {}); // keep what we have for resuming
         if (ac.signal.aborted) throw e;
         if (attempts >= 5) throw new Error('The connection kept dropping. Tap Retry to resume where it stopped.');

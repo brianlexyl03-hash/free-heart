@@ -15,6 +15,9 @@ const Item = z.object({
   year: z.union([z.string(), z.number()]).nullish(),
   poster: z.string().nullish(), type: z.string().nullish(),
   source: z.string().nullish(), isShort: z.boolean().optional(),
+  imdbId: z.string().nullish(), imdb_id: z.string().nullish(),
+  tmdbId: z.union([z.string(), z.number()]).nullish(), tmdb_id: z.union([z.string(), z.number()]).nullish(),
+  ids: z.record(z.unknown()).optional(), externalIds: z.record(z.unknown()).optional(),
 });
 const Search = z.object({ results: z.array(Item), page: z.number().optional(), hasMore: z.boolean().optional() });
 const Title = Item.extend({

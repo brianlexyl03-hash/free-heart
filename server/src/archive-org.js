@@ -23,6 +23,17 @@ function poster(identifier) {
   return `${API}/services/img/${encodeURIComponent(identifier)}`;
 }
 
+function runtimeSeconds(value) {
+  if (Array.isArray(value)) return runtimeSeconds(value[0]);
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.round(value);
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.round(Number(raw));
+  const parts = raw.split(':').map(Number);
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
+  return Math.round(parts.reduce((total, part) => total * 60 + part, 0));
+}
+
 function archiveMetadata(meta = {}) {
   const rights = descriptionText(meta.rights || meta.license || '') || null;
   const creator = descriptionText(meta.creator || meta.contributor || '') || null;
@@ -48,6 +59,8 @@ export function mapArchiveDoc(doc) {
     year: doc.year == null ? null : String(doc.year).slice(0, 4),
     poster: poster(doc.identifier),
     type: 'movie',
+    collections: Array.isArray(doc.collection) ? doc.collection : doc.collection ? [String(doc.collection)] : [],
+    runtimeSeconds: runtimeSeconds(doc.runtime),
     ...metadata,
   };
 }
@@ -89,8 +102,8 @@ export async function searchArchive(query, page = 1, fetcher = fetch) {
   if (hit) return hit;
 
   const params = new URLSearchParams();
-  params.set('q', `mediatype:movies AND title:("${phrase}")`);
-  for (const field of ['identifier', 'title', 'year', 'description']) params.append('fl[]', field);
+  params.set('q', `mediatype:movies AND collection:feature_films AND title:("${phrase}")`);
+  for (const field of ['identifier', 'title', 'year', 'description', 'collection', 'runtime']) params.append('fl[]', field);
   params.set('rows', '20');
   params.set('page', String(safePage));
   params.set('output', 'json');

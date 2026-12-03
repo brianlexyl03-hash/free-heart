@@ -2,12 +2,13 @@ import { mountPlayer } from './player.js';
 import { ABR_CONFIG, networkProfile, capLadder, capQuality, newAbrState, updateEstimate, chooseNext, logLevelSwitched } from './abr.js';
 import { info as matureInfo, confirmAccess, getMode, setMode, flag, unflag, markConfirmed } from './maturity.js';
 import { createLibraryState } from './library-state.mjs';
+import { aggregateDownloadProgress, downloadPercent, downloadPercentLabel, groupDownloadPercent, knownDownloadTotal } from './download-state.mjs';
 const app = document.getElementById('app');
 const library = createLibraryState();
 function clearLegacyProgress(id, episode = '') { try { localStorage.removeItem(`free.pos.${id}|${episode || ''}`); } catch { /* storage is optional */ } }
 function clearAllLegacyProgress() { try { for (let i = localStorage.length - 1; i >= 0; i -= 1) { const key = localStorage.key(i); if (key?.startsWith('free.pos.') && !key.startsWith('free.pos.dl.')) localStorage.removeItem(key); } } catch { /* storage is optional */ } }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = (n) => n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+const fmt = (n) => { const value = Math.max(0, Number(n) || 0); return value < 1024 ? `${Math.round(value)} B` : value < 1e6 ? `${(value / 1024).toFixed(1)} KB` : value > 1e9 ? `${(value / 1e9).toFixed(2)} GB` : `${(value / 1e6).toFixed(1)} MB`; };
 const durationLabel = (seconds) => { const n = Math.floor(Number(seconds) || 0); return n > 0 ? `${Math.floor(n / 60)} min` : ''; };
 const safeSourceUrl = (value) => { try { const url = new URL(String(value || '')); return url.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
 const titleUrl = (id) => `/title/${encodeURIComponent(id)}`;
@@ -223,11 +224,6 @@ function paintSourcePicker(resolved, selectedIndex = 0) {
   select.disabled = candidates.length < 2;
 }
 
-const verifiedKey = (id, episode, quality) => `free.verified.${id}|${episode || ''}|${quality || 'auto'}`;
-const verifiedFresh = (id, episode, quality) => {
-  try { const v = JSON.parse(localStorage.getItem(verifiedKey(id, episode, quality)) || 'null'); return v && Date.now() - v.at < 10 * 60 * 1000 ? v : null; } catch { return null; }
-};
-
 function subtitleCode(label) {
   const value = String(label || '').toLowerCase();
   if (value.includes('english') || value === 'en') return 'en';
@@ -404,7 +400,7 @@ const epTask = (id, ep) => [...dlTasks.values()].find((t) => t.groupId === id &&
 function paintEpisodeStates(id) {
   document.querySelectorAll('#episodes [data-state]').forEach((el) => {
     const t = epTask(id, el.dataset.state);
-    el.textContent = !t ? '' : t.status === 'done' ? '✓ Saved' : t.status === 'error' ? 'Failed' : t.status === 'downloading' ? `${pctOf(t)}%` : t.status === 'resolving' ? '…' : 'Queued';
+    el.textContent = !t ? '' : t.status === 'done' ? '✓ Saved' : t.status === 'error' ? 'Failed' : t.status === 'downloading' ? downloadPercentLabel(t) : t.status === 'resolving' ? '…' : 'Queued';
     el.dataset.s = t?.status || '';
   });
 }
@@ -496,37 +492,66 @@ function openDownloadSheet({ id, data, seasons, season, current, out }) {
     optBtns().forEach((b) => { b.disabled = true; });
     const quality = Number(document.getElementById('dl-quality').value) || undefined;
     let ok = false; let msg = '';
-    const cached = verifiedFresh(id, isSeries ? cur.key : undefined, quality);
-    if (cached) {
-      ok = true; msg = `Verified${cached.selectedResolution ? ` · ${cached.selectedResolution}p` : ''}${cached.size ? ` · ${fmt(cached.size)}` : ''}`;
-      availEl.dataset.s = 'ok'; availEl.textContent = `✓ ${msg} · checked recently`;
-      optBtns().forEach((b) => { b.disabled = false; });
-      return;
-    }
     try {
       const r = await api('/api/resolve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, episode: isSeries ? cur.key : undefined, resolution: quality }) });
       if (!r.download && !(r.candidates || []).some((candidate) => candidate.download)) throw new Error('This source has no downloadable file route.');
-      let resp; let lastSourceError;
-      for (const candidate of (r.candidates || [{ stream: r.stream, download: r.download }])) {
-        const probe = await fetch(candidate.download || r.download || candidate.stream, { headers: { range: 'bytes=0-0' } });
-        if (probe.ok) { resp = probe; break; }
-        lastSourceError = probe;
-        try { await probe.body?.cancel(); } catch { /* ignore */ }
+      let success = null; let lastSourceError;
+      const candidates = (r.candidates || [{ stream: r.stream, download: r.download, kind: r.kind }]).slice(0, 5);
+      for (const candidate of candidates) {
+        let playback = { verified: null };
+        try { playback = await api('/api/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stream: candidate.stream, allowShortMedia: false }) }); }
+        catch { /* inconclusive verification is reported as such; it is not treated as a pass */ }
+        if (playback.verified === false) { lastSourceError = new Error('The source failed the video/runtime probe.'); continue; }
+        const downloadUrl = candidate.download || r.download || candidate.stream;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        let response; let sampleBytes = 0;
+        try {
+          const isHlsDownload = candidate.kind === 'hls' && /\/api\/hls-download\//.test(downloadUrl);
+          response = await fetch(downloadUrl, isHlsDownload ? { method: 'HEAD', signal: controller.signal, cache: 'no-store' } : { method: 'GET', headers: { range: 'bytes=0-65535' }, signal: controller.signal, cache: 'no-store' });
+          if (!response.ok) throw new Error(`The download route answered HTTP ${response.status}.`);
+          const mime = response.headers.get('content-type') || '';
+          if (/^(text\/|application\/(json|xml|xhtml\+xml))/i.test(mime)) throw new Error('The source returned a webpage instead of media.');
+          if (isHlsDownload) {
+            const segments = Number(response.headers.get('x-hls-segments')) || 0;
+            sampleBytes = Number(response.headers.get('x-hls-first-segment-bytes')) || 0;
+            if (!segments || sampleBytes < 8192) throw new Error('HLS playlist or first media segment did not pass the bounded check.');
+            success = { candidate, playback, sampleBytes, detail: `HLS manifest and first segment checked (${segments} segments listed; full file not downloaded)` };
+          } else {
+            const reader = response.body?.getReader();
+            if (!reader) throw new Error('The download route returned no media body.');
+            try {
+              while (sampleBytes < 8192) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                sampleBytes += value?.byteLength || 0;
+              }
+            } finally { await reader.cancel().catch(() => {}); }
+            if (sampleBytes < 8192) throw new Error('The download route returned no usable media bytes.');
+            const cr = response.headers.get('content-range') || '';
+            const total = knownDownloadTotal({ status: response.status, contentRange: cr, contentLength: response.headers.get('content-length') || '' });
+            success = { candidate, playback, sampleBytes, total, detail: `${fmt(sampleBytes)} sampled from the download route${total ? ` · ${fmt(total)} reported` : ' · total unknown'}` };
+          }
+          break;
+        } catch (error) {
+          lastSourceError = error;
+          try { await response?.body?.cancel(); } catch { /* ignore */ }
+        } finally { clearTimeout(timeout); }
       }
-      if (!resp) { const b = await lastSourceError?.json().catch(() => ({})); throw new Error(b?.message || `The source answered HTTP ${lastSourceError?.status || 502}.`); }
-      const ct = resp.headers.get('content-type') || '';
-      const cr = resp.headers.get('content-range') || '';
-      let size = Number(cr.split('/')[1]) || null;
-      if (size == null && resp.status === 200 && resp.headers.has('content-length')) size = Number(resp.headers.get('content-length'));
-      try { await resp.body?.cancel(); } catch { /* ignore */ }
-      if (/^(text\/|application\/json)/.test(ct)) throw new Error('The source returned a web page instead of a video.');
-      if (size != null && size < 65536) throw new Error('The source returned an empty or tiny file.');
-      ok = true; msg = `Available${r.selectedResolution ? ` · ${r.selectedResolution}p` : ''}${size ? ` · ${fmt(size)}` : ''}${isSeries ? ` (checked ${shortEp(cur.label)})` : ''}`;
-      localStorage.setItem(verifiedKey(id, isSeries ? cur.key : undefined, quality), JSON.stringify({ at: Date.now(), selectedResolution: r.selectedResolution || quality || null, size: size || 0 }));
-    } catch (e) { msg = e.message || 'Not available right now.'; }
+      if (!success) throw lastSourceError || new Error('No source passed the bounded check.');
+      ok = true;
+      const playbackText = success.playback.verified === true
+        ? `playback probe confirmed${success.playback.height ? ` · ${success.playback.height}p` : ''}${success.playback.duration ? ` · ${durationLabel(success.playback.duration)}` : ''}`
+        : 'playback probe inconclusive';
+      msg = `${success.detail} · ${playbackText}${r.selectedResolution ? ` · selected ${r.selectedResolution}p` : ''}${isSeries ? ` · checked ${shortEp(cur.label)}` : ''}. A sample is not proof the full file will finish.`;
+    } catch (e) {
+      msg = e?.name === 'AbortError' || /signal is aborted|aborted without reason/i.test(String(e?.message || ''))
+        ? 'The source did not return enough media bytes during the 12-second sample check. No download was started.'
+        : e.message || 'Not available right now.';
+    }
     if (seq !== checkSeq || !document.body.contains(sheet)) return;
     availEl.dataset.s = ok ? 'ok' : 'bad';
-    availEl.textContent = ok ? `✓ ${msg}` : `✕ Not available — ${msg} (tap here to check again)`;
+    availEl.textContent = ok ? `✓ Bounded check passed — ${msg}` : `✕ Not available — ${msg} (tap here to check again)`;
     optBtns().forEach((b) => { b.disabled = !ok; });
   }
   availEl.onclick = () => { if (availEl.dataset.s === 'bad') checkAvail(); };
@@ -688,7 +713,12 @@ const dbDel = (id) => dbTx('readwrite', (s) => s.delete(id));
 const dlTasks = new Map();
 const removed = new Set();
 const isActive = (s) => s === 'queued' || s === 'resolving' || s === 'downloading';
-const pctOf = (t) => (t.status === 'done' ? 100 : t.total ? Math.min(99, Math.floor(((t.received || 0) / t.total) * 100)) : 0);
+const pctOf = downloadPercent;
+const progressMarkup = (task, className = '') => {
+  const percent = pctOf(task);
+  const indeterminate = task.status === 'downloading' && percent === null;
+  return `<div class="progress${indeterminate ? ' indeterminate' : ''}${className ? ` ${className}` : ''}"><i style="width:${percent ?? 0}%"></i></div>`;
+};
 function counts() {
   const c = { downloading: 0, queued: 0, done: 0, error: 0 };
   for (const t of dlTasks.values()) { if (t.status === 'downloading' || t.status === 'resolving') c.downloading += 1; else if (t.status === 'queued') c.queued += 1; else if (t.status === 'done') c.done += 1; else c.error += 1; }
@@ -770,17 +800,17 @@ async function queueDownloads({ id, data, items, resolution, out }) {
     : '<div class="notice error">The background worker is not ready yet. Reload the page and try again.</div>';
 }
 
-const statusText = (t) => t.status === 'done' ? `Ready · ${fmt(t.size || t.received || 0)}`
+const statusText = (t) => t.status === 'done' ? `Ready · ${fmt(t.size || t.received || 0)} · private app copy`
   : t.status === 'error' ? `Failed · ${t.error || 'Download failed'}`
-    : t.status === 'downloading' ? `Downloading · ${fmt(t.received || 0)}${t.total ? ` / ${fmt(t.total)}` : ''}`
+    : t.status === 'downloading' ? `Downloading · ${fmt(t.received || 0)} transferred${t.total ? ` / ${fmt(t.total)}` : ' · total unknown'}`
       : t.status === 'resolving' ? 'Preparing stream…' : 'Waiting in queue';
-const pctLabel = (t) => (t.status === 'done' ? '✓' : t.status === 'queued' ? '—' : t.status === 'resolving' ? '…' : t.status === 'error' ? '!' : `${pctOf(t)}%`);
-const rowButtons = (t) => t.status === 'done' ? `<button data-act="play" data-id="${esc(t.taskId)}" class="secondary">▶ Play</button><button data-act="delete" data-id="${esc(t.taskId)}" class="ghost">Delete</button>`
+const pctLabel = downloadPercentLabel;
+const rowButtons = (t) => t.status === 'done' ? `<button data-act="play" data-id="${esc(t.taskId)}" class="secondary">▶ Play</button><button data-act="export" data-id="${esc(t.taskId)}" class="secondary">⇩ Save to device</button><button data-act="delete" data-id="${esc(t.taskId)}" class="ghost">Delete</button>`
   : t.status === 'error' ? `${t.id ? `<button data-act="retry" data-id="${esc(t.taskId)}" class="secondary">↻ Retry</button>` : ''}<button data-act="delete" data-id="${esc(t.taskId)}" class="ghost">Delete</button>`
     : `<button data-act="cancel" data-id="${esc(t.taskId)}" class="ghost">Cancel</button>`;
 function rowHTML(t, grouped) {
   const title = grouped && t.epLabel ? t.epLabel : t.name;
-  return `<div class="download-item dl-row" data-task="${esc(t.taskId)}" data-status="${esc(t.status)}"><div class="dl-main"><b>${t.mature ? '<span class="age-chip sm">18+</span> ' : ''}${esc(title)}</b><small class="dl-status">${esc(statusText(t))}</small>${t.status === 'done' ? '' : `<div class="progress"><i style="width:${pctOf(t)}%"></i></div>`}</div><span class="dl-pct">${pctLabel(t)}</span><div class="actions">${rowButtons(t)}</div></div>`;
+  return `<div class="download-item dl-row" data-task="${esc(t.taskId)}" data-status="${esc(t.status)}"><div class="dl-main"><b>${t.mature ? '<span class="age-chip sm">18+</span> ' : ''}${esc(title)}</b><small class="dl-status">${esc(statusText(t))}</small>${t.status === 'done' ? '' : progressMarkup(t)}</div><span class="dl-pct">${pctLabel(t)}</span><div class="actions">${rowButtons(t)}</div></div>`;
 }
 function renderDownloadList() {
   const list = document.getElementById('dl-list');
@@ -808,7 +838,12 @@ function paintAll() {
     if (!t) return;
     row.querySelector('.dl-status').textContent = statusText(t);
     row.querySelector('.dl-pct').textContent = pctLabel(t);
-    const bar = row.querySelector('.progress i'); if (bar) bar.style.width = `${pctOf(t)}%`;
+    const bar = row.querySelector('.progress i');
+    if (bar) {
+      const percent = pctOf(t);
+      bar.style.width = `${percent ?? 0}%`;
+      bar.parentElement.classList.toggle('indeterminate', t.status === 'downloading' && percent === null);
+    }
   });
   list.querySelectorAll('.dl-group').forEach((g) => {
     const tasks = [...dlTasks.values()].filter((t) => (t.groupId || t.taskId) === g.dataset.group);
@@ -817,10 +852,12 @@ function paintAll() {
     const act = tasks.filter((t) => t.status === 'downloading' || t.status === 'resolving').length;
     const waiting = tasks.filter((t) => t.status === 'queued').length;
     const failed = tasks.filter((t) => t.status === 'error').length;
-    const pct = Math.round(tasks.reduce((a, t) => a + pctOf(t), 0) / tasks.length);
+    const pct = groupDownloadPercent(tasks);
     g.querySelector('.dl-g-sub').textContent = `${done} of ${tasks.length} episode${tasks.length > 1 ? 's' : ''} ready${act ? ` · ${act} downloading` : ''}${waiting ? ` · ${waiting} waiting` : ''}${failed ? ` · ${failed} failed` : ''}`;
-    g.querySelector('.dl-g-pct').textContent = `${pct}%`;
-    g.querySelector('.dl-g-bar').style.width = `${pct}%`;
+    g.querySelector('.dl-g-pct').textContent = pct === null ? '—' : `${pct}%`;
+    const groupBar = g.querySelector('.dl-g-bar');
+    groupBar.style.width = `${pct ?? 0}%`;
+    groupBar.parentElement.classList.toggle('indeterminate', pct === null && act > 0);
   });
   paintSummary();
 }
@@ -839,12 +876,16 @@ function paintSummary() {
   document.getElementById('sum-done').textContent = c.done;
   document.getElementById('sum-bad').textContent = c.error;
   document.getElementById('sum-bad-chip').hidden = !c.error;
-  const active = [...dlTasks.values()].filter((t) => t.status === 'downloading' && t.total);
-  const rec = active.reduce((a, t) => a + (t.received || 0), 0), tot = active.reduce((a, t) => a + t.total, 0);
-  const pct = tot ? Math.floor((rec / tot) * 100) : 0;
-  document.getElementById('sum-bar').style.width = `${pct}%`;
+  const progress = aggregateDownloadProgress([...dlTasks.values()]);
+  const pct = progress.percent;
+  const bar = document.getElementById('sum-bar');
+  bar.style.width = `${pct ?? 0}%`;
+  bar.parentElement.classList.toggle('indeterminate', pct === null && c.downloading > 0);
   const line = document.getElementById('sum-line');
-  line.textContent = [tot ? `Overall ${pct}% · ${fmt(rec)} of ${fmt(tot)}` : (c.downloading + c.queued ? 'Starting…' : 'Nothing downloading'), line.dataset.storage].filter(Boolean).join(' · ');
+  const progressText = pct !== null ? `Active transfers ${pct}% · ${fmt(progress.received)} of ${fmt(progress.total)}`
+    : progress.unknownCount ? `Active transfer progress indeterminate · ${fmt(progress.received)} transferred · total unknown`
+      : (c.downloading + c.queued ? 'Starting…' : 'Nothing downloading');
+  line.textContent = [progressText, line.dataset.storage].filter(Boolean).join(' · ');
   document.getElementById('sum-retry').hidden = !c.error;
   document.getElementById('sum-cancel').hidden = !(c.downloading + c.queued);
   document.getElementById('sum-clear').hidden = !c.done;
@@ -896,11 +937,49 @@ async function playDownload(t) {
     host.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch { alert('This file is no longer in browser storage. Download it again.'); }
 }
+function exportedFilename(task) {
+  const title = String(task.name || 'free-heart-movie').normalize('NFKC').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 150) || 'free-heart-movie';
+  const mime = String(task.type || '').toLowerCase();
+  const extension = mime.includes('webm') ? '.webm' : mime.includes('quicktime') ? '.mov' : '.mp4';
+  return /\.(mp4|webm|mov)$/i.test(title) ? title : `${title}${extension}`;
+}
+async function exportDownload(task) {
+  const name = exportedFilename(task);
+  const mime = /^video\//i.test(String(task.type || '')) ? task.type : 'video/mp4';
+  let picker = null;
+  if (typeof window.showSaveFilePicker === 'function') {
+    try { picker = window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Movie file', accept: { [mime]: [name.slice(name.lastIndexOf('.'))] } }] }); }
+    catch { /* browser fallback below */ }
+  }
+  try {
+    const root = await navigator.storage.getDirectory();
+    const file = await (await root.getFileHandle(task.file)).getFile();
+    if (!file.size) throw new Error('The private copy is empty. Delete it and download again.');
+    let destination = null;
+    if (picker) {
+      try { destination = await picker; }
+      catch (error) { if (error?.name === 'AbortError') return; }
+    }
+    if (destination) {
+      const writable = await destination.createWritable();
+      await file.stream().pipeTo(writable);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url; link.download = name; link.rel = 'noopener';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (error) {
+    alert(error?.message || 'Could not export this file. Try again from the browser downloads page.');
+  }
+}
 async function downloadsClick(event) {
   const b = event.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act, t = dlTasks.get(b.dataset.id);
   if (act === 'play' && t) return playDownload(t);
+  if (act === 'export' && t) return exportDownload(t);
   if (act === 'cancel' && t) await removeTask(t, true);
   else if (act === 'delete' && t) await removeTask(t, false);
   else if (act === 'retry' && t) await retryTask(t);
@@ -915,7 +994,7 @@ async function downloadsClick(event) {
   onTasksChanged();
 }
 function downloadsPage() {
-  app.innerHTML = '<section class="page-heading"><span class="eyebrow">Your library</span><h1>Downloads</h1><p>Private files saved in this browser only. Up to three download at once, even while you browse.</p></section><div class="dl-summary" id="dl-summary"></div><div id="dl-list" class="download-list"></div><div id="download-player" class="dl-player"></div><div id="download-clip-editor"></div>';
+  app.innerHTML = '<section class="page-heading"><span class="eyebrow">Your library</span><h1>Downloads</h1><p>Completed files first live in this browser’s private storage. Tap “Save to device” to export a separate copy to your device or browser download manager.</p></section><div class="dl-summary" id="dl-summary"></div><div id="dl-list" class="download-list"></div><div id="download-player" class="dl-player"></div><div id="download-clip-editor"></div>';
   try { renderSummary(); renderDownloadList(); }
   catch (e) {
     document.getElementById('dl-list').innerHTML = `<div class="notice error"><strong>Downloads could not be shown</strong><span>${esc(e.message)}</span><button id="dl-reset" class="secondary">Reset list &amp; reload</button></div>`;

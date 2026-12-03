@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { registerRemux, haveFfmpeg, probe } from './remux.js';
+import { downloadRouteFor } from './download-routes.js';
 import fastifyStatic from '@fastify/static';
 import { z, ZodError } from 'zod';
 import crypto from 'node:crypto';
@@ -10,6 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
+import { guardStreamStartup } from './streaming.js';
 import { core, CoreUnavailable, CoreBadResponse, CoreClientError } from './core.js';
 import { parseMovieWebIdentity, resolveMovieWebSources } from './movie-web-providers.js';
 import { isAdminAuthorized, redactDiagnosticText, redactDiagnosticUrl, redactDiagnosticValue, redactMintPath } from './diagnostics.js';
@@ -276,18 +278,32 @@ function mediaSearchScore(item, query) {
   const source = String(item?.source || '').toLowerCase();
   const artworkBoost = item?.poster ? 18 : 0;
   const clipLike = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo|behind the scenes)\b/i.test(title);
-  const clipPenalty = clipLike && type === 'movie' && !/openmovie|commons|archive/i.test(source) ? -160 : 0;
+  const clipPenalty = clipLike ? -160 : 0;
   const sourceBoost = /moviebox|dramachi|fourkhdhub/i.test(source) ? 8 : /archive|openmovie|commons|loc|nasa/i.test(source) ? 5 : 0;
   return exact + hits * 18 + sourceBoost + artworkBoost + clipPenalty;
 }
 function rankMediaResults(items, query) {
-  const CLIP = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo)\b/i;
+  const CLIP = /\b(trailer|teaser|clip|recap|review|reaction|highlights|promo|behind the scenes|making of|interview|compilation)\b/i;
+  const FILM_TYPES = new Set(['movie', 'film', 'feature']);
+  const SERIES_TYPES = new Set(['series', 'tv', 'tv series', 'tv show', 'tvshow', 'show', 'television']);
+  const OPEN_UPLOADS = /^(commons|loc|nasa):/i;
+  const FEATURE_ARCHIVE = /^(archive):/i;
   return [...items]
     .filter((item) => {
       if (!item?.id) return false;
       if (item.isShort || /^wefeedshort:/i.test(String(item.id || ''))) return false;
-      if (/openmovie|commons|archive|blender|loc|nasa/i.test(String(item.source || ''))) return true;
-      if (String(item.type || '').toLowerCase() !== 'movie') return true;
+      if (FEATURE_ARCHIVE.test(String(item.id || '')) && ![].concat(item.collections || []).some((value) => String(value).toLowerCase() === 'feature_films')) return false;
+      const sourceId = String(item.id || '');
+      if (OPEN_UPLOADS.test(sourceId)) {
+        const seconds = Number(item.runtimeSeconds ?? item.quality?.durationSeconds ?? item.durationSeconds);
+        // Broad public video APIs contain trailers, public-domain clips and
+        // science footage. Keep only long-form records from these upload feeds.
+        if (!Number.isFinite(seconds) || seconds < 300) return false;
+      }
+      const archiveRuntime = Number(item.runtimeSeconds ?? item.quality?.durationSeconds ?? item.durationSeconds);
+      if (FEATURE_ARCHIVE.test(sourceId) && Number.isFinite(archiveRuntime) && archiveRuntime > 0 && archiveRuntime < 45) return false;
+      const type = String(item.type || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (type && !FILM_TYPES.has(type) && !SERIES_TYPES.has(type)) return false;
       return !CLIP.test(String(item.title || ''));
     })
     .sort((a, b) => mediaSearchScore(b, query) - mediaSearchScore(a, query));
@@ -298,6 +314,7 @@ function normalizeMediaIdentity(item) {
   const provider = String(item.source || id.split(':', 1)[0] || '').trim().toLowerCase();
   return {
     ...item,
+    ...(item.type ? {} : { type: 'movie' }),
     ...(provider && !item.source ? { source: provider } : {}),
     ...(typeof item.isShort !== 'boolean' ? { isShort: /^wefeedshort:/i.test(id) || provider === 'wefeed' } : {}),
   };
@@ -458,21 +475,23 @@ async function resolveMedia(b, req, trace = null) {
   let corePending = null;
   const isArchive = b.id.startsWith('archive:');
   const isOpenMedia = isOpenMediaId(b.id);
-  const { imdbId, tmdbId } = parseMovieWebIdentity(b.id);
+  const metadataPromise = isArchive || isOpenMedia ? Promise.resolve(null) : core.title(b.id).catch(() => null);
   if (trace) Object.assign(trace, { stage: 'provider_resolve', providerCandidates: [], winnerMintResult: null });
   const scraperPromise = isArchive || isOpenMedia
     ? Promise.resolve({ streams: [], rejected: [] })
     : runAuthorizedScraper(b.id, b.episode ? 'series' : 'movie', b.episode);
-  const movieWebPromise = isArchive || isOpenMedia || (!imdbId && !tmdbId)
+  const movieWebPromise = isArchive || isOpenMedia
     ? Promise.resolve({ streams: [], provider: null, subtitles: [] })
     : (async () => {
       try {
         const metadata = await Promise.race([
-          core.title(b.id),
+          metadataPromise,
           new Promise((resolve) => setTimeout(() => resolve(null), 7000)),
         ]);
         if (!metadata) return { streams: [], provider: null, subtitles: [], reason: 'title_metadata_timeout' };
-        return resolveMovieWebSources({ id: b.id, title: metadata.title, year: metadata.year, type: metadata.type || 'movie', episode: b.episode });
+        const identity = parseMovieWebIdentity(b.id, metadata);
+        if (!identity.imdbId && !identity.tmdbId) return { streams: [], provider: null, subtitles: [], reason: 'movie_id_not_supported' };
+        return resolveMovieWebSources({ id: b.id, title: metadata.title, year: metadata.year, type: metadata.type || 'movie', episode: b.episode, metadata });
       } catch {
         return { streams: [], provider: null, subtitles: [], reason: 'title_metadata_unavailable' };
       }
@@ -578,7 +597,7 @@ async function resolveMedia(b, req, trace = null) {
   }));
   const withDownloads = candidates.map((candidate) => ({
     ...candidate,
-    download: candidate.kind === 'hls' ? candidate.stream.replace('/api/stream/', '/api/hls-download/') : candidate.stream,
+    download: downloadRouteFor(candidate.kind, candidate.stream),
   }));
   if (trace) {
     const winnerIndex = checks.findIndex((item) => item.valid);
@@ -816,6 +835,16 @@ app.get('/api/stream/:token', { config: { rateLimit: { max: 1500, timeWindow: '1
     return reply.send(rewriteHlsManifest(manifest, e.url, e.headers));
   }
 
+  if (r.status === 416) return reply.code(416).send();
+  if (!r.body) return reply.code(502).send({ error: 'empty_upstream', message: 'The source returned no media body. Choose another source or try again.' });
+  const upstreamStream = Readable.fromWeb(r.body);
+  const startup = await guardStreamStartup(upstreamStream, Number(process.env.STREAM_START_TIMEOUT_MS) || 15_000);
+  if (!startup.ok) {
+    ac.abort();
+    req.log.warn({ reason: startup.reason, status: r.status }, 'stream upstream produced no media bytes');
+    const status = startup.reason === 'timeout' ? 504 : 502;
+    return reply.code(status).send({ error: 'empty_upstream', message: 'The source did not produce media bytes. Choose another source or try again.' });
+  }
   reply.code(r.status);
   for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) {
     const v = r.headers.get(h); if (v) reply.header(h, v);
@@ -823,10 +852,8 @@ app.get('/api/stream/:token', { config: { rateLimit: { max: 1500, timeWindow: '1
   if (!r.headers.get('accept-ranges')) reply.header('accept-ranges', 'bytes');
   reply.header('cache-control', 'no-store');
   reply.header('x-accel-buffering', 'no');
-  if (!r.body) return reply.send();
-  const stream = Readable.fromWeb(r.body);
-  stream.on('error', () => { try { reply.raw.destroy(); } catch {} });
-  return reply.send(stream);
+  startup.stream.on('error', () => { try { reply.raw.destroy(); } catch {} });
+  return reply.send(startup.stream);
 });
 
 function hlsAttr(line, name) {
@@ -945,12 +972,50 @@ async function packageHlsDownload(req, reply, entry) {
   }
 }
 
+async function sampleHlsSegment(url, headers, signal, log) {
+  const response = await fetch(url, { headers, redirect: 'follow', signal });
+  if (!response.ok) throw new Error(`The first HLS media segment returned HTTP ${response.status}.`);
+  const type = String(response.headers.get('content-type') || '').toLowerCase();
+  if (/^text\/|application\/(?:json|xml|xhtml\+xml)/.test(type)) throw new Error('The first HLS media segment returned a webpage, not media.');
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('The first HLS media segment returned an empty body.');
+  let bytes = 0;
+  try {
+    while (bytes < 8192) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value?.byteLength || 0;
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  if (bytes < 8192) throw new Error('The first HLS media segment was empty or too small.');
+  return bytes;
+}
+
 app.get('/api/hls-download/:token', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
   const token = z.string().regex(/^[\w-]{20,40}$/).parse(req.params.token);
   const entry = tokens.get(token);
   if (!entry || entry.exp < Date.now()) return reply.code(404).send({ error: 'expired', message: 'Stream link expired' });
   entry.exp = Date.now() + TTL;
   return packageHlsDownload(req, reply, entry);
+});
+
+app.head('/api/hls-download/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+  const token = z.string().regex(/^[\w-]{20,40}$/).parse(req.params.token);
+  const entry = tokens.get(token);
+  if (!entry || entry.exp < Date.now()) return reply.code(404).send({ error: 'expired', message: 'Stream link expired' });
+  entry.exp = Date.now() + TTL;
+  const headers = { accept: '*/*', 'user-agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36', ...entry.headers };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const manifest = await fetchHlsText(entry.url, headers, controller.signal, req.log);
+    const segments = await hlsSegments(manifest.url, manifest.text, headers, controller.signal, req.log);
+    const firstSegmentBytes = await sampleHlsSegment(segments[0], headers, controller.signal, req.log);
+    return reply.code(204).header('content-type', 'video/mp4').header('x-hls-segments', String(segments.length)).header('x-hls-first-segment-bytes', String(firstSegmentBytes)).send();
+  } catch (error) {
+    req.log.debug({ reason: String(error?.message || error).slice(0, 160) }, 'bounded HLS download preflight failed');
+    return reply.code(502).send({ error: 'hls_preflight_failed', message: error.message || 'The HLS download preflight failed.' });
+  } finally { clearTimeout(timer); }
 });
 
 let ffOk = null;

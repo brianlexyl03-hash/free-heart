@@ -14,6 +14,31 @@ test('does not mistake a provider numeric ID for TMDB', () => {
   assert.deepEqual(parseMovieWebIdentity('12345'), { imdbId: undefined, tmdbId: undefined });
 });
 
+test('reads explicit external identities from catalogue metadata on opaque IDs', () => {
+  assert.deepEqual(parseMovieWebIdentity('catalog:opaque-42', { imdb_id: 'tt0133093', tmdbId: 603 }), { imdbId: 'tt0133093', tmdbId: '603' });
+  assert.deepEqual(parseMovieWebIdentity('catalog:opaque-43', { ids: { imdb: 'tt0133093' }, externalIds: { tmdb: '603' } }), { imdbId: 'tt0133093', tmdbId: '603' });
+});
+
+test('opaque catalogue ID reaches Movie-Web providers using explicit identity metadata', async () => {
+  let receivedMedia;
+  const providerApi = {
+    async runAll({ media }) {
+      receivedMedia = media;
+      return { sourceId: 'test-source', stream: { type: 'file', qualities: { '720': { url: 'https://cdn.example/test.mp4' } } } };
+    },
+    getMetadata() { return { name: 'Test provider' }; },
+  };
+  const result = await resolveMovieWebSources({
+    id: 'catalog:opaque-42', title: 'The Matrix', year: '1999', type: 'movie',
+    metadata: { ids: { imdb: 'tt0133093' }, externalIds: { tmdb: 603 } },
+  }, providerApi);
+  assert.equal(receivedMedia.imdbId, 'tt0133093');
+  assert.equal(receivedMedia.tmdbId, '603');
+  assert.equal(receivedMedia.title, 'The Matrix');
+  assert.equal(result.streams[0].provider, 'Test provider');
+  assert.equal(result.reason, 'resolved');
+});
+
 test('maps file qualities into source-labelled candidates ordered by actual height', () => {
   const mapped = mapMovieWebStream({
     type: 'file',
